@@ -2,207 +2,242 @@
 
 ![Java CI](https://github.com/joshuaarmand-dev/csusm-mail-filter/actions/workflows/maven.yml/badge.svg)
 
-A Java desktop application that connects to Gmail and helps users identify potentially unsafe emails through local, rule-based analysis.
+A desktop app that sorts your Gmail inbox into **Safe**, **Unfiltered** and **Unsafe**, and tells you *why* each email landed where it did.
 
-The app scans recent inbox messages, extracts links from email content, checks sender and link domains against user-managed allow/block lists, and organizes messages into **Filtered**, **Unfiltered**, or **Unsafe** categories.
+It was built for students at Cal State San Marcos, whose inboxes mix Canvas and Teams notifications, real messages from professors, campus mass mailings, store promotions, and the occasional "PAID ASSISTANT POSITION $500 WEEKLY" from a Gmail account. Everything runs on your own computer: no server, and no email content leaves your machine.
+
+![The Unsafe tab, showing a scam email and the reasons it was flagged](docs/screenshots/unsafe.png)
 
 > Originally built for SE 370 at California State University San Marcos.
 
 ---
 
-## Overview
+## What it sorts your mail into
 
-CSUSM Mail Filter is a desktop Gmail security assistant designed to make email risk analysis more transparent.
+| Tab | Sub-tab | What goes there |
+|---|---|---|
+| **Safe** | General | Mail from `csusm.edu` or a domain you've allowed, **verified** by Gmail's sender checks (DMARC/DKIM) |
+| | Canvas | Verified Canvas notifications: assignments, grades, announcements |
+| | Teams | Verified Microsoft Teams notifications: mentions, chats, team posts |
+| **Unfiltered** | | Personal or one-off mail with no warning signs, from a sender that isn't on a trusted list. A friend's Gmail, for example |
+| **Unsafe** | Unsafe | Mail that matched a warning sign: phishing, spoofing, scams, risky links or attachments |
+| | Spam & promotions | Automated bulk mail: store promotions, newsletters, and mass announcements, including the school's own |
 
-Instead of silently hiding or flagging messages, the app shows users why an email may be suspicious. It can flag messages that contain risky links, known redirectors, suspicious top-level domains, or sender/link domains that appear in the user’s local block list.
+Every message lands in exactly one place. When a message matches more than one rule, danger wins, so a verified CSUSM email with a phishing link is still Unsafe.
 
-The application runs locally on the user’s machine and does not use a backend server.
-
----
-
-## Message Categories
-
-The app classifies scanned emails into three groups:
-
-* **Filtered** — trusted messages from CSUSM or domains in the user’s allow list
-* **Unfiltered** — normal messages with no clear risk indicators
-* **Unsafe** — messages that match one or more risk rules, such as suspicious links or blocked domains
-
----
-
-## Motivation
-
-Students and staff at CSUSM receive many emails from unknown senders. Some messages may be phishing attempts, scams, or suspicious external communications.
-
-Built-in spam filters can help, but they often do not explain why a message was considered risky. This project was built to give users a clearer, more transparent way to review recent Gmail messages and understand potential warning signs.
-
-The first design used Microsoft Graph and Outlook, but campus permissions blocked the required access. The project was then redesigned to use the Gmail API while preserving the original goal: helping users identify risky emails more clearly.
+<table>
+<tr>
+<td><img src="docs/screenshots/safe-canvas.png" alt="Safe tab with the Canvas sub-tab selected"></td>
+<td><img src="docs/screenshots/spam.png" alt="Unsafe tab with the Spam and promotions sub-tab selected"></td>
+</tr>
+<tr>
+<td align="center">Safe / Canvas</td>
+<td align="center">Unsafe / Spam &amp; promotions</td>
+</tr>
+</table>
 
 ---
 
-## Features
+## How a message is filed
 
-* Java Swing desktop interface with three message tabs:
+Each email goes through these checks in order. The first one that applies decides where it goes.
 
-    * **Filtered**
-    * **Unfiltered**
-    * **Unsafe**
-* Secure Gmail login using Google OAuth 2.0
-* Scans the latest user-selected number of inbox messages
-* Parses HTML email bodies with Jsoup
-* Extracts and analyzes links from email content
-* Flags possible email risks, including:
+```mermaid
+flowchart TD
+    A[New email] --> B{Any danger sign?<br/>spoofed sender, scam, phishing link,<br/>risky attachment, blocked domain}
+    B -- yes --> U[Unsafe / Unsafe]
+    B -- no --> C{Verified Canvas<br/>notification?}
+    C -- yes --> SC[Safe / Canvas]
+    C -- no --> D{Verified Teams<br/>notification?}
+    D -- yes --> ST[Safe / Teams]
+    D -- no --> E{Automated<br/>bulk mail?}
+    E -- yes --> SP[Unsafe / Spam & promotions]
+    E -- no --> F{Weak link signs only?<br/>URL shortener, odd domain ending}
+    F -- yes --> U
+    F -- no --> G{From CSUSM or an allowed<br/>domain, and verified?}
+    G -- yes --> SG[Safe / General]
+    G -- no --> UF[Unfiltered]
+```
 
-    * URL redirectors such as `bit.ly` and `t.co`
-    * Suspicious top-level domains such as `.xyz`, `.top`, and `.ru`
-    * Sender domains found in the local block list
-    * Link hosts found in the local block list
-* Supports user-managed allow and block domain lists
-* Stores allow/block lists locally in a JSON file
-* Opens selected messages directly in Gmail through the browser
+### Danger signs (Unsafe)
 
----
+**Sender**
+- Claims to be from `csusm.edu` (or an allowed domain) but **fails DMARC**, meaning the address was forged
+- Display name pretends to be CSUSM, like `"CSUSM IT Service Desk" <helpdesk@gmail.com>`, or shows a different address than the real one
+- Reply-To sends your answer somewhere else, such as a Gmail account. This catches the common "hacked campus account, reply to my Gmail" scam even when the sender is real.
+- Sender domain imitates `csusm.edu` or an allowed domain: `cssum.com`, `csusm-login.com`, `csusrn.net`
+- Sender is on your block list
 
-## Privacy and Security
+**Scams.** The scam check adds up points:
 
-* Gmail authentication is handled through Google OAuth 2.0
-* The user’s Gmail password never passes through the app
-* Email analysis runs locally on the user’s machine
-* The app does not send email content to a backend server
-* Allow and block lists are stored locally in `companies.json`
-* This app is a rule-based review tool and should not be treated as a complete replacement for Gmail’s built-in security protections
+| Sign | Points |
+|---|---|
+| Subject in ALL CAPS | 1 |
+| Excessive punctuation (`!!!`, `$$`) | 1 |
+| Too-good-to-be-true wording: fake jobs, prizes, gift cards, Zelle/Cash App, crypto, "kindly reply" | 2 |
+| Promises a dollar amount (`$500`) | 1 |
+| Sent from a personal account (Gmail, Outlook, Yahoo...) | 1 |
+| No body text at all | 2 |
 
----
+A message is flagged at **3 points**, but only if at least one sign is about the content itself. A friend's empty "lunch?" email from Gmail scores 3 but isn't a scam. Bulk mail needs **5 points**, so a real store giveaway stays in Spam.
 
-## Tech Stack
+**Links**
+- Link text that shows one website but goes to another (`www.paypal.com` → `secure-login.top`)
+- Lookalike domains, including Unicode tricks like a Cyrillic "а" in `аpple.com`
+- Links to raw IP addresses, and login pages over unencrypted `http://`
+- Link hosts on your block list
+- Outlook SafeLinks wrappers are unwrapped first, so the real destination is what gets checked
 
-* **Language:** Java 17
-* **Build Tool:** Maven
-* **UI:** Java Swing
-* **APIs:** Gmail API, Google OAuth 2.0
-* **Libraries:**
+**Attachments**
+- Programs (`.exe`, `.js`, `.vbs`...), disguised names (`invoice.pdf.exe`), HTML and disk-image files, and macro-enabled Office files
 
-    * `google-api-client`
-    * `google-oauth-client-jetty`
-    * `google-api-services-gmail`
-    * `jsoup`
-    * `gson`
+### Bulk mail (Spam & promotions)
 
----
+Mailing software leaves fingerprints that a person writing an email doesn't. One strong sign is enough:
 
-## Architecture Overview
+- Gmail filed it under **Promotions**
+- An unsubscribe or mailing-list header (`List-Unsubscribe`, `List-Id`)
+- `Precedence: bulk`
+- Headers from email marketing services (Mailchimp, SendGrid, Mailgun, Salesforce...)
+- An automated sender address: `no-reply@`, `newsletter@`, `notifications@`...
 
-The application is currently organized around the following main components:
+Weak signs (an `info@` address, the word "unsubscribe" in the body) only count when there are two of them.
 
-### `CsusmMailUI`
+### Why "verified" matters
 
-Handles the Swing desktop interface, including the main window, message tables, tabs, and user actions such as scanning, opening, allowing, and blocking messages.
-
-### `Msg`
-
-Represents one email message displayed in the app. It stores fields such as message ID, subject, sender, received date, Gmail web link, risk reasons, and classification flags.
-
-### `Analysis`
-
-Stores the results of a scan by separating messages into three lists:
-
-* `filtered`
-* `unfiltered`
-* `unsafe`
-
-### `MailTableModel`
-
-Extends `AbstractTableModel` and connects a list of `Msg` objects to a Swing `JTable`.
-
-### `CompaniesStore`
-
-Manages the user’s local allow and block domain lists. It loads and saves domain data using a local `companies.json` file.
-
-### `LinkScanResult`
-
-Stores the result of link analysis, including whether a link is suspicious and the reasons it was flagged.
+The From line of an email is just text, and anyone can type `it@csusm.edu`. Gmail checks whether a message really came from the domain it claims (DMARC and DKIM) and records the result in a header. This app only trusts results written by Gmail itself, and only files mail under Safe when that check passed.
 
 ---
 
-## How It Works
+## Using the app
 
-1. The user signs in with Gmail through Google OAuth 2.0.
-2. The app asks how many recent inbox messages to scan.
-3. Gmail message metadata and email bodies are retrieved through the Gmail API.
-4. HTML email content is parsed with Jsoup.
-5. Sender domains and extracted links are checked against rule-based risk indicators.
-6. Messages are grouped into Filtered, Unfiltered, or Unsafe tabs.
-7. The user can open messages in Gmail or update local allow/block lists.
+- **Scan inbox** downloads your newest messages (25 to 1,000) and sorts them. Downloads go 50 at a time, so 100 messages take a few seconds. A second scan only downloads new mail.
+- Click a message to see its **verdict** and every reason behind it.
+- **Open in Gmail** (or double-click, or press Enter) opens the message in your browser.
+- **Allow domain** trusts a sender's domain, **Block domain** always files it under Unsafe, and **Remove from lists** forgets it. The current results update instantly.
+- **Search** (Ctrl/Cmd+F) filters by sender, subject or reason.
+- **Export CSV** saves the scan for a spreadsheet. Values that could run as formulas in Excel are neutralized.
+- **Dark mode** is one click away.
 
----
-
-## Prerequisites
-
-To build and run the app, you need:
-
-* Java 17 JDK
-* Maven 3.x
-* A Google account
-* A Google Cloud project with:
-
-    * Gmail API enabled
-    * An OAuth 2.0 Client ID of type **Desktop app**
+![Dark mode](docs/screenshots/dark.png)
 
 ---
 
 ## Setup
 
-1. In Google Cloud Console, create an OAuth client of type **Desktop app**.
+### Prerequisites
 
-2. Download the client secrets JSON file.
+- Java 17 or newer
+- Maven 3
+- A Google account
+- A Google Cloud project with the **Gmail API** enabled
 
-3. Rename the file to:
+### 1. Create Google credentials
+
+1. In [Google Cloud Console](https://console.cloud.google.com/), enable the Gmail API for your project.
+2. Under **APIs & Services → Credentials**, create an **OAuth client ID** of type **Desktop app**.
+3. Download the JSON file and save it as:
 
    ```text
-   credentials.json
+   src/main/resources/credentials.json
    ```
 
-4. Place `credentials.json` in the project location expected by the app.
+   This path is in `.gitignore`, so it won't be committed.
 
-5. Build the project with Maven:
+### 2. Run it
 
-   ```bash
-   mvn clean package
-   ```
+```bash
+mvn exec:java
+```
 
-6. Run the application:
+The first run opens your browser to sign in to Google. The app asks for **read-only** Gmail access: it can't send, delete or change anything.
 
-   ```bash
-   mvn exec:java
-   ```
+### Or build a standalone app
+
+```bash
+mvn clean package
+java -jar target/csusm-mail-filter.jar
+```
+
+### Where your data lives
+
+| What | Where |
+|---|---|
+| Google sign-in token | `~/.csusm-filter/tokens` |
+| Allow and block lists | `~/.csusm-filter/companies.json` |
+
+To sign out, delete the `tokens` folder. If you signed in with an older version that asked for more than read-only access, delete it once so the broader token is replaced.
 
 ---
 
-## Current Limitations
+## Privacy
 
-* Detection is rule-based and may not catch every phishing attempt
-* Some safe messages may be flagged depending on the user’s allow/block settings
-* The app currently focuses on Gmail inbox messages
-* The current version is a desktop client only and does not include a backend service
-* The UI is built with Swing and may be modernized in a future version
+- You sign in through Google's own page. Your password never passes through the app.
+- Gmail access is read-only.
+- All checks run on your computer. No email content is sent to any server.
+- Downloaded messages are kept in memory only while the app is open.
 
 ---
+
+## Running the tests
+
+```bash
+mvn test
+```
+
+There are 159 unit tests, and none of them need a Gmail account. They cover every detector, including the cases each one must *not* flag: other Cal State `.edu` domains, Canvas links on `csusm.instructure.com`, a friend's short Gmail message, a CS course email that mentions "cryptography". GitHub Actions runs them on every push and pull request.
+
+---
+
+## Project structure
+
+```
+src/main/java/edu/csusm/mailfilter/
+├── ui/        CsusmMailUI (window), TabStrip, MessageRowRenderer, MessageDetails (verdict panel), Theme
+├── service/   GmailService (sign-in, batched download, cache)
+│              EmailAnalyzer (runs every check and files each message)
+│              SenderAuth, SenderChecks, ScamChecks, BulkMailDetector,
+│              NotificationSources, LinkScanner, AttachmentChecks
+├── model/     Msg, Category, Analysis, LinkScanResult
+├── store/     CompaniesStore (allow and block lists)
+└── util/      Domains (lookalike detection), EmailUtils, CsvExporter
+```
+
+**Tech:** Java 17, Swing with [FlatLaf](https://www.formdev.com/flatlaf/), Gmail API with OAuth 2.0, jsoup, Gson, JUnit 5, Maven, GitHub Actions.
+
+---
+
+## Background
+
+CSUSM students get a lot of email from senders they don't know, and some of it is phishing. Gmail's spam filter catches a lot, but it rarely explains itself. This app was built to make those decisions visible.
+
+The first version used Microsoft Graph and Outlook, but campus permissions blocked the access it needed. It was rebuilt on the Gmail API with the same goal.
+
+---
+
+## Limitations
+
+- Detection is rule-based. It will miss some phishing and occasionally flag something legitimate. Check the reasons, and use Allow or Block to correct it.
+- Legitimate sites with "csusm" in their name (such as `csusmcougars.com`) look like lookalikes until you allow them.
+- Student clubs that email from Gmail with "CSUSM" in their name are flagged, because fake "CSUSM IT" emails look the same.
+- Only the Gmail inbox is scanned.
 
 ## Roadmap
 
-Planned improvements include:
-
-* Refactor code into separate UI, service, model, and utility classes
-* Add unit tests for email and link analysis logic
-* Add GitHub Actions for automated builds
-* Add screenshots and demo GIFs to the README
-* Add a detailed risk explanation panel for unsafe messages
-* Add CSV export for scan results
-* Improve link analysis and domain classification rules
-* Explore a future JavaFX interface redesign
+- [x] Split into UI, service, model and utility packages
+- [x] Unit tests and GitHub Actions
+- [x] Sender verification (DMARC/DKIM)
+- [x] Risk explanation panel
+- [x] CSV export
+- [x] Batched, cached downloads
+- [x] Canvas, Teams, Spam and scam detection
+- [x] Redesigned interface with dark mode
+- [ ] Apply Gmail labels for each category (needs a broader permission, opt-in)
+- [ ] Check in the background and notify when unsafe mail arrives
+- [ ] Let users tune the scam score
 
 ---
 
 ## Disclaimer
 
-This project is intended as an educational and transparency-focused email review tool. It should not be used as the only form of protection against phishing, scams, or malicious emails.
+This is an educational tool that makes email risk easier to see. It is not a replacement for Gmail's built-in protection, and shouldn't be your only defense against phishing.

@@ -1,0 +1,19 @@
+# Opens pull requests when newer versions of dependencies are released.
+# Each PR runs the Java CI workflow, so a green check means the update
+# compiles and the tests still pass.
+version: 2
+updates:
+  - package-ecosystem: "maven"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    groups:
+      google-api:
+        patterns:
+          - "com.google.*"
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
