@@ -9,8 +9,17 @@ public class Msg {
     public final String received;
     public final String webLink;
 
+    /** The sender's display name, e.g. "Canvas" in {@code Canvas <notifications@instructure.com>}. */
+    public String fromName = "";
+
+    /** The first line or so of the body, for the preview under the subject. */
+    public String snippet = "";
+
+    /** Gmail's internal timestamp in milliseconds, for sorting. 0 if unknown. */
+    public long receivedMillis;
+
     public List<String> reasons = List.of();
-    public Category category = Category.NORMAL;
+    public Category category = Category.UNFILTERED;
 
     /** Sender authentication result, e.g. "DMARC pass (csusm.edu)". */
     public String auth = "";
@@ -27,5 +36,10 @@ public class Msg {
         this.from = from;
         this.received = received;
         this.webLink = webLink;
+    }
+
+    /** Display name if there is one, otherwise the address. */
+    public String senderLabel() {
+        return (fromName == null || fromName.isBlank()) ? from : fromName;
     }
 }

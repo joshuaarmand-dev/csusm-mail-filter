@@ -73,8 +73,11 @@ public final class MessageDetails {
 
     static String tabName(Msg msg) {
         return switch (msg.category) {
-            case TRUSTED -> "Filtered (trusted, verified sender)";
-            case NORMAL -> "Unfiltered (no risk indicators)";
+            case SAFE_GENERAL -> "Safe / General (verified sender)";
+            case SAFE_CANVAS -> "Safe / Canvas (verified Canvas notification)";
+            case SAFE_TEAMS -> "Safe / Teams (verified Teams notification)";
+            case UNFILTERED -> "Unfiltered (no risk indicators)";
+            case SPAM -> "Unsafe / Spam & promotions (automated bulk mail)";
             case UNSAFE -> "Unsafe";
         };
     }

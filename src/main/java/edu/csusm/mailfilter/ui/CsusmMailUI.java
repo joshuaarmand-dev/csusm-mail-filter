@@ -232,16 +232,16 @@ public class CsusmMailUI extends JFrame {
                     Analysis analysis = get();
                     lastAnalysis = analysis;
 
-                    modelFiltered.set(analysis.filtered);
-                    modelUnfiltered.set(analysis.unfiltered);
-                    modelUnsafe.set(analysis.unsafe);
+                    modelFiltered.set(analysis.safe());
+                    modelUnfiltered.set(analysis.unfiltered());
+                    modelUnsafe.set(analysis.unsafe());
                     updateDetails();
 
                     status(String.format(
                             "Scan complete — Filtered: %d | Unfiltered: %d | Unsafe: %d",
-                            analysis.filtered.size(),
-                            analysis.unfiltered.size(),
-                            analysis.unsafe.size()
+                            analysis.safe().size(),
+                            analysis.unfiltered().size(),
+                            analysis.unsafe().size()
                     ));
                 } catch (ExecutionException ex) {
                     // get() wraps whatever doInBackground threw; show the real error.

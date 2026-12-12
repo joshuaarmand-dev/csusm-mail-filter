@@ -11,6 +11,8 @@ import com.google.api.services.gmail.model.Message;
 import com.google.api.services.gmail.model.MessagePart;
 import com.google.api.services.gmail.model.MessagePartHeader;
 
+import org.jsoup.Jsoup;
+
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 
@@ -20,8 +22,10 @@ import java.time.format.DateTimeFormatter;
 
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -31,6 +35,9 @@ public class EmailAnalyzer {
 
     private static final Pattern CHARSET =
             Pattern.compile("(?i)charset\\s*=\\s*\"?([^\";\\s]+)");
+
+    /** How much of the body to show as a preview under the subject. */
+    static final int SNIPPET_LENGTH = 140;
 
     private final LinkScanner linkScanner;
 
@@ -42,118 +49,140 @@ public class EmailAnalyzer {
         Analysis out = new Analysis();
 
         for (Message message : messages) {
-            String id = message.getId();
-            String subject = "(no subject)";
-            String fromHeader = "";
-            String receivedAt = "";
-            List<String> authResults = new ArrayList<>();
-            List<String> replyTo = new ArrayList<>();
-
-            try {
-                List<MessagePartHeader> headers =
-                        (message.getPayload() != null && message.getPayload().getHeaders() != null)
-                                ? message.getPayload().getHeaders()
-                                : List.of();
-
-                for (MessagePartHeader header : headers) {
-                    String name = (header.getName() == null ? "" : header.getName())
-                            .toLowerCase(Locale.ROOT);
-
-                    switch (name) {
-                        case "subject" -> subject = header.getValue();
-                        case "from" -> fromHeader = header.getValue();
-                        case "authentication-results" -> authResults.add(header.getValue());
-                        case "reply-to" -> replyTo.add(header.getValue());
-                        default -> {
-                        }
-                    }
-                }
-
-                Long internalDate = message.getInternalDate();
-
-                if (internalDate != null) {
-                    receivedAt = WHEN.format(Instant.ofEpochMilli(internalDate));
-                }
-            } catch (Exception ignored) {
-            }
-
-            String email = EmailUtils.extractEmail(fromHeader);
-            Bodies bodies = extractBodies(message);
-            String webLink = "https://mail.google.com/mail/u/0/#inbox/" + id;
-
-            Msg row = new Msg(id, subject, email, receivedAt, webLink);
-
-            boolean fromSchool = EmailUtils.isCsusm(email);
-            String senderDomain = EmailUtils.senderDomain(email);
-            boolean fromAllowed = store.isAllowed(senderDomain);
-            boolean fromBlocked = store.isBlocked(senderDomain);
-            boolean claimsTrustedSender = fromSchool || fromAllowed;
-
-            SenderAuth auth = SenderAuth.evaluate(authResults, senderDomain);
-            row.auth = auth.summary;
-
-            boolean unsafe = false;
-            List<String> reasons = new ArrayList<>();
-
-            if (claimsTrustedSender && auth.status == SenderAuth.Status.FAIL) {
-                // Claims to be CSUSM or an allowed partner, but Gmail says the
-                // From domain was forged. A classic spoofing attempt.
-                unsafe = true;
-                reasons.add("Claims to be from " + senderDomain + " but failed authentication ("
-                        + auth.summary + ")");
-            }
-
-            if (fromBlocked) {
-                unsafe = true;
-                reasons.add("Sender in block list: " + senderDomain);
-            }
-
-            List<String> senderReasons = SenderChecks.check(fromHeader, replyTo,
-                    auth.status == SenderAuth.Status.PASS, store);
-
-            if (!senderReasons.isEmpty()) {
-                unsafe = true;
-                reasons.addAll(senderReasons);
-            }
-
-            row.attachments = attachmentNames(message);
-            List<String> attachmentReasons = AttachmentChecks.check(row.attachments);
-
-            if (!attachmentReasons.isEmpty()) {
-                unsafe = true;
-                reasons.addAll(attachmentReasons);
-            }
-
-            LinkScanResult result = linkScanner.scan(bodies.html(), bodies.text(), store);
-            row.links = result.links;
-
-            if (result.suspicious) {
-                unsafe = true;
-                reasons.addAll(result.reasons);
-            }
-
-            // A trusted domain only counts once Gmail has verified the sender.
-            boolean trustedSender = claimsTrustedSender && auth.status == SenderAuth.Status.PASS;
-
-            row.category = classify(trustedSender, unsafe);
-            row.reasons = reasons;
-
-            out.add(row);
+            out.add(analyze(message, store));
         }
 
         return out;
     }
 
-    /**
-     * Picks exactly one category. Risk always wins over trust, so a message
-     * from a trusted sender that contains a risky link is still UNSAFE.
-     */
-    static Category classify(boolean trustedSender, boolean unsafe) {
-        if (unsafe) {
-            return Category.UNSAFE;
+    /** Reads one message, runs every check, and files it in exactly one category. */
+    Msg analyze(Message message, CompaniesStore store) {
+        String id = message.getId();
+        Map<String, List<String>> headers = headers(message);
+
+        String subject = first(headers, "subject", "(no subject)");
+        String fromHeader = first(headers, "from", "");
+        long receivedMillis = message.getInternalDate() == null ? 0 : message.getInternalDate();
+        String receivedAt = receivedMillis == 0 ? "" : WHEN.format(Instant.ofEpochMilli(receivedMillis));
+
+        String email = EmailUtils.extractEmail(fromHeader);
+        Bodies bodies = extractBodies(message);
+        String visibleText = visibleText(bodies);
+        String webLink = "https://mail.google.com/mail/u/0/#inbox/" + id;
+
+        Msg row = new Msg(id, subject, email, receivedAt, webLink);
+        row.fromName = SenderChecks.displayName(fromHeader);
+        row.snippet = snippet(visibleText);
+        row.receivedMillis = receivedMillis;
+
+        boolean fromSchool = EmailUtils.isCsusm(email);
+        String senderDomain = EmailUtils.senderDomain(email);
+        boolean fromAllowed = store.isAllowed(senderDomain);
+        boolean fromBlocked = store.isBlocked(senderDomain);
+        boolean claimsTrustedSender = fromSchool || fromAllowed;
+
+        SenderAuth auth = SenderAuth.evaluate(headers.getOrDefault("authentication-results", List.of()), senderDomain);
+        boolean verified = auth.status == SenderAuth.Status.PASS;
+        row.auth = auth.summary;
+
+        // ---- Danger: any of these files the message under Unsafe ----------
+        List<String> danger = new ArrayList<>();
+
+        if (claimsTrustedSender && auth.status == SenderAuth.Status.FAIL) {
+            // Claims to be CSUSM or an allowed partner, but Gmail says the
+            // From domain was forged. A classic spoofing attempt.
+            danger.add("Claims to be from " + senderDomain + " but failed authentication (" + auth.summary + ")");
         }
 
-        return trustedSender ? Category.TRUSTED : Category.NORMAL;
+        if (fromBlocked) {
+            danger.add("Sender in block list: " + senderDomain);
+        }
+
+        danger.addAll(SenderChecks.check(fromHeader, headers.getOrDefault("reply-to", List.of()), verified, store));
+
+        row.attachments = attachmentNames(message);
+        danger.addAll(AttachmentChecks.check(row.attachments));
+
+        LinkScanResult links = linkScanner.scan(bodies.html(), bodies.text(), store);
+        row.links = links.links;
+
+        List<String> bulk = BulkMailDetector.detect(headers, message.getLabelIds(), email, visibleText);
+        ScamChecks.Result scam = ScamChecks.check(subject, visibleText, senderDomain, !bulk.isEmpty());
+
+        if (scam.scam()) {
+            danger.addAll(scam.reasons());
+        }
+
+        boolean strongLinkSign = links.hasStrongReason();
+
+        // ---- File it -------------------------------------------------------
+        List<String> reasons = new ArrayList<>(danger);
+        reasons.addAll(links.reasons);
+
+        Category category;
+
+        if (!danger.isEmpty() || strongLinkSign) {
+            category = Category.UNSAFE;
+        } else if (verified && NotificationSources.isCanvas(senderDomain)) {
+            category = Category.SAFE_CANVAS;
+        } else if (verified && NotificationSources.isTeams(senderDomain, row.fromName)) {
+            category = Category.SAFE_TEAMS;
+        } else if (!bulk.isEmpty()) {
+            // Weak link signs (shorteners, tracking redirects) are normal in
+            // newsletters, so bulk mail with only those is Spam, not Unsafe.
+            category = Category.SPAM;
+            reasons.addAll(0, bulk);
+        } else if (links.suspicious) {
+            category = Category.UNSAFE;
+        } else if (claimsTrustedSender && verified) {
+            // A trusted domain only counts once Gmail has verified the sender.
+            category = Category.SAFE_GENERAL;
+        } else {
+            category = Category.UNFILTERED;
+        }
+
+        row.category = category;
+        row.reasons = reasons;
+        return row;
+    }
+
+    /** Every top-level header, by lowercase name, in the order they appear. */
+    static Map<String, List<String>> headers(Message message) {
+        Map<String, List<String>> headers = new LinkedHashMap<>();
+
+        if (message.getPayload() == null || message.getPayload().getHeaders() == null) {
+            return headers;
+        }
+
+        for (MessagePartHeader header : message.getPayload().getHeaders()) {
+            if (header.getName() == null || header.getValue() == null) {
+                continue;
+            }
+
+            headers.computeIfAbsent(header.getName().toLowerCase(Locale.ROOT), k -> new ArrayList<>())
+                    .add(header.getValue());
+        }
+
+        return headers;
+    }
+
+    private static String first(Map<String, List<String>> headers, String name, String fallback) {
+        List<String> values = headers.get(name);
+        return (values == null || values.isEmpty()) ? fallback : values.get(0);
+    }
+
+    /** What a reader actually sees: the HTML body's text, or the plain-text body. */
+    static String visibleText(Bodies bodies) {
+        String text = bodies.html().isBlank() ? bodies.text() : Jsoup.parse(bodies.html()).text();
+        return text.replaceAll("\\s+", " ").strip();
+    }
+
+    static String snippet(String visibleText) {
+        if (visibleText.length() <= SNIPPET_LENGTH) {
+            return visibleText;
+        }
+
+        return visibleText.substring(0, SNIPPET_LENGTH).strip() + "\u2026";
     }
 
     /** File names of every attachment in the message, including nested parts. */

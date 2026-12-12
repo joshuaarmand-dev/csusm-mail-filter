@@ -28,15 +28,15 @@ class EmailAnalyzerTest {
         Analysis result = analyze(verified(htmlMessage("Advisor <advisor@csusm.edu>",
                 "<a href=\"https://www.csusm.edu/advising\">Advising</a>"), "csusm.edu"));
 
-        assertCategory(Category.TRUSTED, result);
-        assertEquals("DMARC pass (csusm.edu)", result.filtered.get(0).auth);
+        assertCategory(Category.SAFE_GENERAL, result);
+        assertEquals("DMARC pass (csusm.edu)", result.safe().get(0).auth);
     }
 
     @Test
     void unverifiedCsusmMessageIsNormalNotTrusted() {
         Analysis result = analyze(htmlMessage("Advisor <advisor@csusm.edu>", "Hello"));
 
-        assertCategory(Category.NORMAL, result);
+        assertCategory(Category.UNFILTERED, result);
     }
 
     @Test
@@ -49,7 +49,7 @@ class EmailAnalyzerTest {
         Analysis result = analyze(message);
 
         assertCategory(Category.UNSAFE, result);
-        assertTrue(result.unsafe.get(0).reasons.get(0).startsWith("Claims to be from csusm.edu"));
+        assertTrue(result.unsafe().get(0).reasons.get(0).startsWith("Claims to be from csusm.edu"));
     }
 
     @Test
@@ -58,15 +58,15 @@ class EmailAnalyzerTest {
         Message message = htmlMessage("IT Help <it@csusm.edu>", "Hello");
         withHeader(message, "Authentication-Results", "mail.evil.example; dmarc=pass header.from=csusm.edu");
 
-        assertCategory(Category.NORMAL, analyze(message));
+        assertCategory(Category.UNFILTERED, analyze(message));
     }
 
     @Test
-    void cleanExternalMessageIsNormal() {
-        Analysis result = analyze(htmlMessage("Store <news@example.com>",
+    void cleanPersonalMessageIsUnfiltered() {
+        Analysis result = analyze(htmlMessage("Jordan Lee <jordan@example.com>",
                 "<a href=\"https://example.com/sale\">Sale</a>"));
 
-        assertCategory(Category.NORMAL, result);
+        assertCategory(Category.UNFILTERED, result);
     }
 
     @Test
@@ -75,7 +75,7 @@ class EmailAnalyzerTest {
                 "<a href=\"https://bit.ly/reset-password\">Reset your password</a>"));
 
         assertCategory(Category.UNSAFE, result);
-        assertTrue(result.filtered.isEmpty(), "unsafe message must not also appear as trusted");
+        assertTrue(result.safe().isEmpty(), "unsafe message must not also appear as trusted");
     }
 
     @Test
@@ -87,7 +87,7 @@ class EmailAnalyzerTest {
                 List.of(htmlMessage("Spam <x@spam.example>", "hello")), store);
 
         assertCategory(Category.UNSAFE, result);
-        assertTrue(result.unfiltered.isEmpty(), "unsafe message must not also appear as normal");
+        assertTrue(result.unfiltered().isEmpty(), "unsafe message must not also appear as normal");
     }
 
     @Test
@@ -98,9 +98,9 @@ class EmailAnalyzerTest {
                 htmlMessage("C <c@example.com>", "clean"),
                 htmlMessage("D <d@example.com>", "<a href=\"https://t.co/abc\">x</a>"));
 
-        assertEquals(1, result.filtered.size());
-        assertEquals(1, result.unfiltered.size());
-        assertEquals(2, result.unsafe.size());
+        assertEquals(1, result.safe().size());
+        assertEquals(1, result.unfiltered().size());
+        assertEquals(2, result.unsafe().size());
     }
 
     @Test
@@ -116,7 +116,7 @@ class EmailAnalyzerTest {
         Analysis result = analyze(message);
 
         assertCategory(Category.UNSAFE, result);
-        assertTrue(result.unsafe.get(0).reasons.contains("Redirector: bit.ly"));
+        assertTrue(result.unsafe().get(0).reasons.contains("Redirector: bit.ly"));
     }
 
     @Test
@@ -168,7 +168,7 @@ class EmailAnalyzerTest {
         Analysis result = analyze(htmlMessage("x@example.com",
                 "<a href=\"https://bit.ly/a\">One</a> <a href=\"https://bit.ly/b\">Two</a>"));
 
-        assertEquals(List.of("Redirector: bit.ly"), result.unsafe.get(0).reasons);
+        assertEquals(List.of("Redirector: bit.ly"), result.unsafe().get(0).reasons);
     }
 
     @Test
@@ -185,8 +185,8 @@ class EmailAnalyzerTest {
         Analysis result = analyze(message);
 
         assertCategory(Category.UNSAFE, result);
-        assertEquals(List.of("Invoice.pdf.exe"), result.unsafe.get(0).attachments);
-        assertTrue(result.unsafe.get(0).reasons.get(0).startsWith("Disguised attachment"));
+        assertEquals(List.of("Invoice.pdf.exe"), result.unsafe().get(0).attachments);
+        assertTrue(result.unsafe().get(0).reasons.get(0).startsWith("Disguised attachment"));
     }
 
     @Test
@@ -198,7 +198,7 @@ class EmailAnalyzerTest {
         Analysis result = analyze(message);
 
         assertCategory(Category.UNSAFE, result);
-        assertTrue(result.unsafe.get(0).reasons.get(0).startsWith("Replies go to dlee.csusm@gmail.com"));
+        assertTrue(result.unsafe().get(0).reasons.get(0).startsWith("Replies go to dlee.csusm@gmail.com"));
     }
 
     @Test
@@ -207,6 +207,113 @@ class EmailAnalyzerTest {
                 "Your refund is ready."));
 
         assertCategory(Category.UNSAFE, result);
+    }
+
+    // ---- New tabs: Canvas, Teams, Spam, scams ------------------------------
+
+    @Test
+    void verifiedCanvasNotificationGoesToCanvasTab() {
+        Message message = verified(htmlMessage("Canvas <notifications@instructure.com>",
+                "<a href=\"https://csusm.instructure.com/courses/1/assignments/2\">Assignment due</a>"),
+                "instructure.com");
+        withHeader(message, "List-Unsubscribe", "<https://csusm.instructure.com/profile/communication>");
+
+        assertCategory(Category.SAFE_CANVAS, analyze(message));
+    }
+
+    @Test
+    void unverifiedCanvasLookalikeIsNotInCanvasTab() {
+        Message message = htmlMessage("Canvas <notifications@instructure.com>", "Your grade was posted.");
+
+        Analysis result = analyze(message);
+
+        assertEquals(0, result.get(Category.SAFE_CANVAS).size());
+    }
+
+    @Test
+    void verifiedTeamsNotificationGoesToTeamsTab() {
+        Message message = verified(htmlMessage("Microsoft Teams <noreply@email.teams.microsoft.com>",
+                "Jordan mentioned you in CS 441 Group Project."), "email.teams.microsoft.com");
+
+        assertCategory(Category.SAFE_TEAMS, analyze(message));
+    }
+
+    @Test
+    void schoolMassAnnouncementGoesToSpam() {
+        Message message = verified(htmlMessage("CSUSM Student Life <studentlife@csusm.edu>",
+                "Join us for the Winter Fest! <a href=\"https://www.csusm.edu/unsubscribe\">Unsubscribe</a>"),
+                "csusm.edu");
+        withHeader(message, "List-Unsubscribe", "<mailto:leave@lists.csusm.edu>");
+
+        Analysis result = analyze(message);
+
+        assertCategory(Category.SPAM, result);
+        assertEquals("Has a mailing-list unsubscribe header", result.unsafe().get(0).reasons.get(0));
+    }
+
+    @Test
+    void storeNewsletterWithTrackingLinksIsSpamNotUnsafe() {
+        Message message = htmlMessage("Store <news@store.example>",
+                "<a href=\"https://us21.list-manage.com/track/click?u=1\">Shop the sale</a>");
+        message.setLabelIds(List.of("INBOX", "CATEGORY_PROMOTIONS"));
+
+        Analysis result = analyze(message);
+
+        assertCategory(Category.SPAM, result);
+        assertTrue(result.unsafe().get(0).reasons.contains("Redirector: us21.list-manage.com"),
+                "the link note should still be shown");
+    }
+
+    @Test
+    void newsletterWithAPhishingLinkIsStillUnsafe() {
+        Message message = htmlMessage("Store <news@store.example>",
+                "<a href=\"https://csusm-login.com/verify\">Verify your student account</a>");
+        message.setLabelIds(List.of("CATEGORY_PROMOTIONS"));
+
+        assertCategory(Category.UNSAFE, analyze(message));
+    }
+
+    @Test
+    void allCapsGmailOfferWithNoBodyIsUnsafe() {
+        Message message = message(
+                List.of(header("From", "Recruiter <hiring.dept2026@gmail.com>"),
+                        header("Subject", "URGENT PAID INTERNSHIP OPPORTUNITY FOR STUDENTS")),
+                part("text/plain", "   "));
+
+        Analysis result = analyze(message);
+
+        assertCategory(Category.UNSAFE, result);
+        assertTrue(result.unsafe().get(0).reasons.contains("Subject is written in ALL CAPS"));
+        assertTrue(result.unsafe().get(0).reasons.contains("Email has no body text, only a subject"));
+    }
+
+    @Test
+    void friendsShortGmailMessageIsUnfiltered() {
+        Message message = message(
+                List.of(header("From", "Sam <sam.rivera@gmail.com>"), header("Subject", "lunch tomorrow?")),
+                part("text/plain", "free at noon?"));
+
+        assertCategory(Category.UNFILTERED, analyze(message));
+    }
+
+    @Test
+    void previewSnippetAndSenderNameAreFilledIn() {
+        Analysis result = analyze(htmlMessage("Jordan Lee <jordan@example.com>",
+                "<p>Hey! Are we still meeting   at the library?</p>"));
+
+        Msg row = result.unfiltered().get(0);
+        assertEquals("Jordan Lee", row.fromName);
+        assertEquals("Hey! Are we still meeting at the library?", row.snippet);
+    }
+
+    @Test
+    void longSnippetsAreShortened() {
+        String body = "word ".repeat(100);
+
+        Analysis result = analyze(htmlMessage("Jordan <jordan@example.com>", body));
+
+        assertTrue(result.unfiltered().get(0).snippet.endsWith("\u2026"));
+        assertTrue(result.unfiltered().get(0).snippet.length() <= EmailAnalyzer.SNIPPET_LENGTH + 1);
     }
 
     // ---- helpers -----------------------------------------------------------
@@ -219,9 +326,9 @@ class EmailAnalyzerTest {
 
     private static void assertCategory(Category expected, Analysis result) {
         List<Msg> all = new java.util.ArrayList<>();
-        all.addAll(result.filtered);
-        all.addAll(result.unfiltered);
-        all.addAll(result.unsafe);
+        all.addAll(result.safe());
+        all.addAll(result.unfiltered());
+        all.addAll(result.unsafe());
 
         assertEquals(1, all.size(), "expected exactly one message in exactly one tab");
         assertEquals(expected, all.get(0).category);

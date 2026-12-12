@@ -1,6 +1,7 @@
 package edu.csusm.mailfilter.util;
 
 import edu.csusm.mailfilter.model.Analysis;
+import edu.csusm.mailfilter.model.Category;
 import edu.csusm.mailfilter.model.Msg;
 
 import java.io.IOException;
@@ -27,9 +28,9 @@ public final class CsvExporter {
     public static String toCsv(Analysis analysis) {
         StringBuilder out = new StringBuilder(HEADER).append("\r\n");
 
-        appendRows(out, "Filtered", analysis.filtered);
-        appendRows(out, "Unfiltered", analysis.unfiltered);
-        appendRows(out, "Unsafe", analysis.unsafe);
+        for (Category category : Category.values()) {
+            appendRows(out, category.fullName(), analysis.get(category));
+        }
 
         return out.toString();
     }
