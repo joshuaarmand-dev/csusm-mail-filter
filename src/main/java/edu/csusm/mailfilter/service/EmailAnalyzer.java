@@ -47,6 +47,7 @@ public class EmailAnalyzer {
             String fromHeader = "";
             String receivedAt = "";
             List<String> authResults = new ArrayList<>();
+            List<String> replyTo = new ArrayList<>();
 
             try {
                 List<MessagePartHeader> headers =
@@ -62,6 +63,7 @@ public class EmailAnalyzer {
                         case "subject" -> subject = header.getValue();
                         case "from" -> fromHeader = header.getValue();
                         case "authentication-results" -> authResults.add(header.getValue());
+                        case "reply-to" -> replyTo.add(header.getValue());
                         default -> {
                         }
                     }
@@ -106,6 +108,22 @@ public class EmailAnalyzer {
                 reasons.add("Sender in block list: " + senderDomain);
             }
 
+            List<String> senderReasons = SenderChecks.check(fromHeader, replyTo,
+                    auth.status == SenderAuth.Status.PASS, store);
+
+            if (!senderReasons.isEmpty()) {
+                unsafe = true;
+                reasons.addAll(senderReasons);
+            }
+
+            row.attachments = attachmentNames(message);
+            List<String> attachmentReasons = AttachmentChecks.check(row.attachments);
+
+            if (!attachmentReasons.isEmpty()) {
+                unsafe = true;
+                reasons.addAll(attachmentReasons);
+            }
+
             LinkScanResult result = linkScanner.scan(bodies.html(), bodies.text(), store);
             row.links = result.links;
 
@@ -136,6 +154,29 @@ public class EmailAnalyzer {
         }
 
         return trustedSender ? Category.TRUSTED : Category.NORMAL;
+    }
+
+    /** File names of every attachment in the message, including nested parts. */
+    static List<String> attachmentNames(Message message) {
+        List<String> names = new ArrayList<>();
+
+        if (message.getPayload() != null) {
+            collectAttachmentNames(message.getPayload(), names);
+        }
+
+        return names;
+    }
+
+    private static void collectAttachmentNames(MessagePart part, List<String> names) {
+        if (part.getFilename() != null && !part.getFilename().isBlank()) {
+            names.add(part.getFilename());
+        }
+
+        if (part.getParts() != null) {
+            for (MessagePart child : part.getParts()) {
+                collectAttachmentNames(child, names);
+            }
+        }
     }
 
     /** The readable bodies of a message. Either may be empty, never null. */

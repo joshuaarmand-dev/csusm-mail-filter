@@ -48,6 +48,17 @@ class MessageDetailsTest {
     }
 
     @Test
+    void attachmentsAreListed() {
+        Msg msg = new Msg("1", "Invoice", "a@example.com", "", "https://x");
+        msg.attachments = List.of("Invoice.pdf.exe");
+
+        String text = MessageDetails.describe(msg);
+
+        assertTrue(text.contains("Attachments (1):"));
+        assertTrue(text.contains("Invoice.pdf.exe"));
+    }
+
+    @Test
     void longLinkListsAreTruncated() {
         List<String> links = new ArrayList<>();
 

@@ -218,8 +218,8 @@ public class CsusmMailUI extends JFrame {
             protected Analysis doInBackground() throws Exception {
                 statusBG("Fetching " + top + " messages…");
 
-                List<Message> messages = gmailService.fetchRecentInboxMessages(top,
-                        (done, total) -> statusBG("Fetching message " + done + " of " + total + "\u2026"));
+                List<Message> messages = gmailService.fetchRecentInbox(top,
+                        (done, total) -> statusBG("Fetching message " + done + " of " + total + "\u2026")).messages();
 
                 statusBG("Scanning for domains and link safety…");
 

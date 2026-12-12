@@ -2,6 +2,7 @@ package edu.csusm.mailfilter.service;
 
 import edu.csusm.mailfilter.model.LinkScanResult;
 import edu.csusm.mailfilter.store.CompaniesStore;
+import edu.csusm.mailfilter.util.Domains;
 
 import org.jsoup.Jsoup;
 import org.jsoup.nodes.Document;
@@ -19,6 +20,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -33,6 +35,38 @@ public class LinkScanner {
     private static final Set<String> RISKY_TLDS = Set.of(
             "xyz", "top", "click", "work", "link", "country", "ru", "su", "cn", "tk",
             "pw", "info", "club", "rest", "surf", "zip", "mov"
+    );
+
+    /**
+     * Email marketing services that route every link through their own click
+     * tracker. "www.store.com" pointing at one of these is normal, not a trick.
+     */
+    private static final Set<String> CLICK_TRACKERS = Set.of(
+            "list-manage.com", "mailchi.mp", "mandrillapp.com", "sendgrid.net", "rs6.net",
+            "constantcontact.com", "hubspotlinks.com", "hubspotemail.net", "hs-sites.com",
+            "sparkpostmail.com", "mailgun.org", "awstrack.me", "mcusercontent.com", "exct.net",
+            "createsend.com", "cmail19.com", "cmail20.com", "klclick.com", "klclick1.com",
+            "klclick2.com", "klclick3.com", "ct.sendgrid.net", "mktomail.com", "mkt.com",
+            "pardot.com", "salesforce.com", "eloqua.com", "en25.com", "substack.com",
+            "beehiiv.com", "convertkit-mail.com", "ck.page", "linkedin.com", "lnkd.in",
+            "safelinks.protection.outlook.com", "urldefense.com", "urldefense.proofpoint.com",
+            "google.com"
+    );
+
+    /** Words in a link's path that suggest it asks for a password or account details. */
+    private static final Pattern CREDENTIAL_WORDS = Pattern.compile(
+            "(?i)(log-?in|sign-?in|sign-?on|password|passwd|verify-?account|verify-?identity|"
+                    + "reset-?password|\\bsso\\b|webmail|wallet)");
+
+    /** Link text that is itself a web address, such as "https://paypal.com/login" or "csusm.edu". */
+    private static final Pattern URL_LIKE_TEXT = Pattern.compile(
+            "(?i)^(?:https?://)?((?:[\\p{L}\\p{N}-]+\\.)+[\\p{L}]{2,})(?::\\d+)?(?:[/?#]\\S*)?$");
+
+    /** Link text like "syllabus.pdf" is a file name, not a web address. */
+    private static final Set<String> FILE_EXTENSIONS = Set.of(
+            "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "csv", "rtf", "jpg", "jpeg",
+            "png", "gif", "heic", "svg", "zip", "rar", "mp3", "mp4", "wav", "htm", "html", "ics", "pages",
+            "key", "numbers", "md", "json", "xml"
     );
 
     private static final Pattern BARE_URL =
@@ -54,11 +88,17 @@ public class LinkScanner {
     public LinkScanResult scan(String html, String plainText, CompaniesStore store) {
         Set<String> urls = new LinkedHashSet<>();
 
+        // A LinkedHashSet so ten links to the same host give one reason, not ten.
+        Set<String> reasons = new LinkedHashSet<>();
+        Set<String> checked = new LinkedHashSet<>();
+
         if (html != null && !html.isBlank()) {
             Document doc = Jsoup.parse(html);
 
             for (Element linkElement : doc.select("a[href]")) {
-                urls.add(linkElement.attr("href"));
+                String href = linkElement.attr("href");
+                urls.add(href);
+                checkLinkText(linkElement.text(), href, reasons);
             }
 
             urls.addAll(findBareUrls(doc.text()));
@@ -68,18 +108,17 @@ public class LinkScanner {
             urls.addAll(findBareUrls(plainText));
         }
 
-        // A LinkedHashSet so ten links to the same host give one reason, not ten.
-        Set<String> reasons = new LinkedHashSet<>();
-        Set<String> checked = new LinkedHashSet<>();
+        Set<String> trusted = trustedDomains(store);
 
         for (String url : urls) {
-            checkUrl(url, store, reasons, checked);
+            checkUrl(url, store, trusted, reasons, checked);
         }
 
         return new LinkScanResult(!reasons.isEmpty(), new ArrayList<>(reasons), new ArrayList<>(checked));
     }
 
-    private void checkUrl(String href, CompaniesStore store, Set<String> reasons, Set<String> checked) {
+    private void checkUrl(String href, CompaniesStore store, Set<String> trusted,
+                          Set<String> reasons, Set<String> checked) {
         String actualUrl = unwindSafeLinks(href);
         URI uri = safeUri(actualUrl);
 
@@ -117,6 +156,82 @@ public class LinkScanner {
         if (store != null && store.isBlockedByHost(host)) {
             reasons.add("Blocked link host: " + host);
         }
+
+        if (Domains.isIpAddress(host)) {
+            // Real organizations link to names, not raw server addresses.
+            reasons.add("Link to a raw IP address: " + host);
+        }
+
+        if ("http".equalsIgnoreCase(uri.getScheme())) {
+            String pathAndQuery = Optional.ofNullable(uri.getRawPath()).orElse("")
+                    + "?" + Optional.ofNullable(uri.getRawQuery()).orElse("");
+
+            if (CREDENTIAL_WORDS.matcher(pathAndQuery).find()) {
+                reasons.add("Unencrypted (http://) login or account link: " + host);
+            }
+        }
+
+        boolean allowedHost = store != null && store.isAllowedByHost(host);
+
+        if (!allowedHost) {
+            for (String domain : trusted) {
+                if (Domains.isLookalike(host, domain)) {
+                    reasons.add("Link domain imitates " + domain + ": " + host);
+                    break;
+                }
+            }
+        }
+    }
+
+    /**
+     * Flags links whose visible text is a web address that differs from where
+     * the link really goes, e.g. text "www.paypal.com" with href pointing to
+     * evil.top. Readers trust the address they can see.
+     */
+    private void checkLinkText(String text, String href, Set<String> reasons) {
+        if (text == null) {
+            return;
+        }
+
+        Matcher shown = URL_LIKE_TEXT.matcher(text.trim());
+
+        if (!shown.matches()) {
+            return;
+        }
+
+        URI uri = safeUri(unwindSafeLinks(href));
+        String actualHost = (uri == null) ? null : hostOf(uri);
+        String shownHost = toAscii(shown.group(1).toLowerCase(Locale.ROOT));
+
+        if (actualHost == null || shownHost == null || FILE_EXTENSIONS.contains(lastLabel(shownHost))) {
+            return;
+        }
+
+        String actualAscii = toAscii(actualHost);
+
+        if (actualAscii == null || Domains.sameBase(shownHost, actualAscii)) {
+            return;
+        }
+
+        // Newsletters send every link through a click tracker; that alone is normal.
+        if (matchesAny(actualAscii, CLICK_TRACKERS) || matchesAny(actualAscii, REDIRECTOR_BASES)) {
+            return;
+        }
+
+        reasons.add("Link text shows " + Domains.baseDomain(shownHost)
+                + " but goes to " + Domains.baseDomain(actualAscii));
+    }
+
+    /** csusm.edu plus everything on the user's allow list. */
+    private static Set<String> trustedDomains(CompaniesStore store) {
+        Set<String> trusted = new TreeSet<>();
+        trusted.add(Domains.SCHOOL_DOMAIN);
+
+        if (store != null) {
+            trusted.addAll(store.allowedDomains());
+        }
+
+        return trusted;
     }
 
     /**

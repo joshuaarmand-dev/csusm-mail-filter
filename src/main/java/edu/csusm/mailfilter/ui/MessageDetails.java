@@ -58,6 +58,16 @@ public final class MessageDetails {
             }
         }
 
+        int attachmentCount = (msg.attachments == null) ? 0 : msg.attachments.size();
+
+        if (attachmentCount > 0) {
+            out.append('\n').append("Attachments (").append(attachmentCount).append("):\n");
+
+            for (String name : msg.attachments) {
+                out.append("  ").append(name).append('\n');
+            }
+        }
+
         return out.toString();
     }
 

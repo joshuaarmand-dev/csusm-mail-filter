@@ -171,6 +171,44 @@ class EmailAnalyzerTest {
         assertEquals(List.of("Redirector: bit.ly"), result.unsafe.get(0).reasons);
     }
 
+    @Test
+    void riskyAttachmentMakesMessageUnsafe() {
+        MessagePart attachment = new MessagePart()
+                .setMimeType("application/octet-stream")
+                .setFilename("Invoice.pdf.exe")
+                .setBody(new MessagePartBody().setAttachmentId("att1"));
+
+        Message message = message(
+                List.of(header("From", "Billing <billing@example.com>")),
+                multipart("multipart/mixed", part("text/plain", "See attached invoice."), attachment));
+
+        Analysis result = analyze(message);
+
+        assertCategory(Category.UNSAFE, result);
+        assertEquals(List.of("Invoice.pdf.exe"), result.unsafe.get(0).attachments);
+        assertTrue(result.unsafe.get(0).reasons.get(0).startsWith("Disguised attachment"));
+    }
+
+    @Test
+    void verifiedCampusAccountWithGmailReplyToIsUnsafe() {
+        Message message = verified(htmlMessage("Dr. Lee <dlee@csusm.edu>", "Are you available? I need a favor."),
+                "csusm.edu");
+        withHeader(message, "Reply-To", "dlee.csusm@gmail.com");
+
+        Analysis result = analyze(message);
+
+        assertCategory(Category.UNSAFE, result);
+        assertTrue(result.unsafe.get(0).reasons.get(0).startsWith("Replies go to dlee.csusm@gmail.com"));
+    }
+
+    @Test
+    void impersonatingDisplayNameIsUnsafe() {
+        Analysis result = analyze(htmlMessage("\"CSUSM Financial Aid\" <finaid.office2026@outlook.com>",
+                "Your refund is ready."));
+
+        assertCategory(Category.UNSAFE, result);
+    }
+
     // ---- helpers -----------------------------------------------------------
 
     private Analysis analyze(Message... messages) {

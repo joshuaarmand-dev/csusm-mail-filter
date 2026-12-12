@@ -18,6 +18,9 @@ public class Msg {
     /** Web links found in the message, as checked by LinkScanner. */
     public List<String> links = List.of();
 
+    /** File names of the message's attachments. */
+    public List<String> attachments = List.of();
+
     public Msg(String id, String subject, String from, String received, String webLink) {
         this.id = id;
         this.subject = subject;
