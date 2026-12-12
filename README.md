@@ -8,7 +8,7 @@ It was built for students at Cal State San Marcos, whose inboxes mix Canvas and 
 
 ![The Unsafe tab, showing a scam email and the reasons it was flagged](docs/screenshots/unsafe.png)
 
-> Originally built for SE 370 at California State University San Marcos.
+> Originally built for SE 370 at California State University San Marcos. See the [changelog](CHANGELOG.md) for what's new in each version.
 
 ---
 
