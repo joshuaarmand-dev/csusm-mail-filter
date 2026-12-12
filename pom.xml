@@ -6,7 +6,7 @@
 
     <groupId>edu.csusm</groupId>
     <artifactId>csusm-mail-filter</artifactId>
-    <version>1.0.0</version>
+    <version>2.0.0</version>
 
     <name>CSUSM Mail Filter</name>
     <description>Java desktop Gmail security filter for classifying trusted, normal, and potentially unsafe emails.</description>
@@ -59,6 +59,13 @@
             <version>2.11.0</version>
         </dependency>
 
+        <!-- Modern look and feel for the Swing UI (light and dark themes) -->
+        <dependency>
+            <groupId>com.formdev</groupId>
+            <artifactId>flatlaf</artifactId>
+            <version>3.5.4</version>
+        </dependency>
+
         <!-- Unit testing -->
         <dependency>
             <groupId>org.junit.jupiter</groupId>
@@ -101,8 +108,7 @@
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-shade-plugin</artifactId>
-                <version> 3.5.3
-                </version>
+                <version>3.5.3</version>
                 <executions>
                     <execution>
                         <phase>package</phase>

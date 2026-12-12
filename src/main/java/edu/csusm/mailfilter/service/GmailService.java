@@ -4,7 +4,11 @@ import com.google.api.client.extensions.java6.auth.oauth2.AuthorizationCodeInsta
 import com.google.api.client.extensions.jetty.auth.oauth2.LocalServerReceiver;
 import com.google.api.client.googleapis.auth.oauth2.GoogleAuthorizationCodeFlow;
 import com.google.api.client.googleapis.auth.oauth2.GoogleClientSecrets;
+import com.google.api.client.googleapis.batch.BatchRequest;
+import com.google.api.client.googleapis.batch.json.JsonBatchCallback;
 import com.google.api.client.googleapis.javanet.GoogleNetHttpTransport;
+import com.google.api.client.googleapis.json.GoogleJsonError;
+import com.google.api.client.http.HttpHeaders;
 import com.google.api.client.json.JsonFactory;
 import com.google.api.client.json.gson.GsonFactory;
 import com.google.api.client.util.store.FileDataStoreFactory;
@@ -23,7 +27,10 @@ import java.nio.file.Path;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.BiConsumer;
 
 public class GmailService {
@@ -43,20 +50,51 @@ public class GmailService {
     /** The most ids Gmail returns from one messages.list call. */
     static final int MAX_PAGE_SIZE = 500;
 
+    /**
+     * Messages downloaded per HTTP request. Gmail allows up to 100, but
+     * recommends 50 or fewer because larger batches tend to be rate limited.
+     */
+    static final int BATCH_SIZE = 50;
+
+    /** Attempts per message before giving up on it (the first try plus retries). */
+    static final int MAX_ATTEMPTS = 4;
+
+    /** How many downloaded messages to keep in memory between scans. */
+    static final int CACHE_LIMIT = 2000;
+
     private Gmail gmail;
     private final Object gmailLock = new Object();
 
+    /**
+     * Messages already downloaded, by id. A Gmail message's content never
+     * changes, so a second scan only downloads mail that arrived since the first.
+     */
+    private final Map<String, Message> cache = new LinkedHashMap<>(16, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, Message> eldest) {
+            return size() > CACHE_LIMIT;
+        }
+    };
+
+    /** The messages a fetch returned, plus the ids that still failed after retrying. */
+    public record FetchResult(List<Message> messages, List<String> failedIds) {
+    }
+
     public List<Message> fetchRecentInboxMessages(int maxMessages) throws Exception {
-        return fetchRecentInboxMessages(maxMessages, (done, total) -> {
-        });
+        return fetchRecentInbox(maxMessages, (done, total) -> {
+        }).messages();
     }
 
     /**
      * Fetches up to {@code maxMessages} of the newest inbox messages in full.
      *
-     * @param progress called after each message is downloaded with (done, total)
+     * <p>Messages are downloaded {@value #BATCH_SIZE} at a time in a single HTTP
+     * request each, instead of one request per message, which is what made
+     * scanning 100 messages take about a minute.</p>
+     *
+     * @param progress called as messages arrive with (downloaded, total)
      */
-    public List<Message> fetchRecentInboxMessages(int maxMessages, BiConsumer<Integer, Integer> progress)
+    public FetchResult fetchRecentInbox(int maxMessages, BiConsumer<Integer, Integer> progress)
             throws Exception {
         Gmail gmailClient = ensureGmail();
 
@@ -80,20 +118,37 @@ public class GmailService {
             return new Page(pageIds, response.getNextPageToken());
         });
 
-        List<Message> messages = new ArrayList<>();
+        synchronized (cache) {
+            return fetchAll(ids, cache, chunk -> fetchBatch(gmailClient, chunk), Thread::sleep, progress);
+        }
+    }
+
+    /** Downloads one batch. Ids missing from the result failed and should be retried. */
+    private static Map<String, Message> fetchBatch(Gmail gmailClient, List<String> ids) throws IOException {
+        Map<String, Message> fetched = new HashMap<>();
+        BatchRequest batch = gmailClient.batch();
 
         for (String id : ids) {
-            Message fullMessage = gmailClient.users()
+            gmailClient.users()
                     .messages()
                     .get("me", id)
                     .setFormat("full")
-                    .execute();
+                    .queue(batch, new JsonBatchCallback<Message>() {
+                        @Override
+                        public void onSuccess(Message message, HttpHeaders headers) {
+                            fetched.put(id, message);
+                        }
 
-            messages.add(fullMessage);
-            progress.accept(messages.size(), ids.size());
+                        @Override
+                        public void onFailure(GoogleJsonError error, HttpHeaders headers) {
+                            // Usually 429 "too many concurrent requests". Left out of
+                            // the result so fetchAll retries it after a pause.
+                        }
+                    });
         }
 
-        return messages;
+        batch.execute();
+        return fetched;
     }
 
     /** One page of message ids from messages.list, plus the token for the next page. */
@@ -103,6 +158,17 @@ public class GmailService {
     @FunctionalInterface
     interface PageFetcher {
         Page fetch(String pageToken, int pageSize) throws IOException;
+    }
+
+    /** Downloads a group of messages; ids missing from the returned map failed. */
+    @FunctionalInterface
+    interface BatchFetcher {
+        Map<String, Message> fetch(List<String> ids) throws IOException;
+    }
+
+    @FunctionalInterface
+    interface Sleeper {
+        void sleep(long millis) throws InterruptedException;
     }
 
     /**
@@ -132,6 +198,86 @@ public class GmailService {
         }
 
         return ids;
+    }
+
+    /**
+     * Returns the messages for {@code ids}, in the same order, using the cache
+     * where possible and downloading the rest in batches of {@value #BATCH_SIZE}.
+     *
+     * <p>Gmail often rejects some requests in a batch with "rate limit exceeded".
+     * Those are retried with growing pauses (1s, 2s, 4s). Messages that still
+     * fail are reported in {@link FetchResult#failedIds()} rather than failing
+     * the whole scan.</p>
+     */
+    static FetchResult fetchAll(List<String> ids, Map<String, Message> cache, BatchFetcher fetcher,
+                                Sleeper sleeper, BiConsumer<Integer, Integer> progress)
+            throws IOException, InterruptedException {
+        List<String> pending = new ArrayList<>();
+
+        for (String id : ids) {
+            if (!cache.containsKey(id)) {
+                pending.add(id);
+            }
+        }
+
+        int total = ids.size();
+        int done = total - pending.size();
+        progress.accept(done, total);
+
+        IOException lastError = null;
+
+        for (int attempt = 0; attempt < MAX_ATTEMPTS && !pending.isEmpty(); attempt++) {
+            if (attempt > 0) {
+                sleeper.sleep(1000L << (attempt - 1));
+            }
+
+            List<String> failed = new ArrayList<>();
+
+            for (int start = 0; start < pending.size(); start += BATCH_SIZE) {
+                List<String> chunk = pending.subList(start, Math.min(start + BATCH_SIZE, pending.size()));
+                Map<String, Message> fetched;
+
+                try {
+                    fetched = fetcher.fetch(chunk);
+                } catch (IOException e) {
+                    // The whole request failed (e.g. a network blip). Retry the chunk.
+                    lastError = e;
+                    fetched = Map.of();
+                }
+
+                for (String id : chunk) {
+                    Message message = fetched.get(id);
+
+                    if (message != null) {
+                        cache.put(id, message);
+                        done++;
+                    } else {
+                        failed.add(id);
+                    }
+                }
+
+                progress.accept(done, total);
+            }
+
+            pending = failed;
+        }
+
+        List<Message> messages = new ArrayList<>();
+
+        for (String id : ids) {
+            Message message = cache.get(id);
+
+            if (message != null) {
+                messages.add(message);
+            }
+        }
+
+        if (messages.isEmpty() && lastError != null) {
+            // Nothing could be downloaded at all; report the real problem.
+            throw lastError;
+        }
+
+        return new FetchResult(messages, List.copyOf(pending));
     }
 
     private Gmail ensureGmail() throws Exception {

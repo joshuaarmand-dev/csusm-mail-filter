@@ -47,12 +47,12 @@ class CsvExporterTest {
     void rowsAreWrittenInTabOrderWithHeader() {
         Analysis analysis = new Analysis();
         analysis.add(msg("Unsafe one", Category.UNSAFE, List.of("Redirector: bit.ly", "Risky TLD: .xyz")));
-        analysis.add(msg("Trusted one", Category.TRUSTED, List.of()));
+        analysis.add(msg("Trusted one", Category.SAFE_GENERAL, List.of()));
 
         String[] lines = CsvExporter.toCsv(analysis).split("\r\n");
 
         assertEquals(CsvExporter.HEADER, lines[0]);
-        assertTrue(lines[1].startsWith("Filtered,"));
+        assertTrue(lines[1].startsWith("Safe / General,"));
         assertTrue(lines[2].startsWith("Unsafe,"));
         assertTrue(lines[2].contains("Redirector: bit.ly; Risky TLD: .xyz"));
         assertEquals(3, lines.length);
@@ -61,7 +61,7 @@ class CsvExporterTest {
     @Test
     void fileIsUtf8WithBom() throws IOException {
         Analysis analysis = new Analysis();
-        analysis.add(msg("Caf\u00E9 \u2615", Category.NORMAL, List.of()));
+        analysis.add(msg("Caf\u00E9 \u2615", Category.UNFILTERED, List.of()));
         Path file = tempDir.resolve("scan.csv");
 
         CsvExporter.write(analysis, file);

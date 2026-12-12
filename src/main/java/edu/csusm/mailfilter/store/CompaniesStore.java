@@ -14,6 +14,7 @@ import java.lang.reflect.Type;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
+import java.util.Collections;
 import java.util.Locale;
 import java.util.Set;
 import java.util.TreeSet;
@@ -62,6 +63,11 @@ public class CompaniesStore {
         try (Writer writer = Files.newBufferedWriter(path)) {
             GSON.toJson(this, writer);
         }
+    }
+
+    /** The allowed domains, read-only. Used to spot lookalikes of trusted senders. */
+    public Set<String> allowedDomains() {
+        return Collections.unmodifiableSet(allow);
     }
 
     public boolean addAllowed(String domain) {
