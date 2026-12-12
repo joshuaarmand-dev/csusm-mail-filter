@@ -18,11 +18,11 @@ import com.google.api.services.gmail.model.ListMessagesResponse;
 import com.google.api.services.gmail.model.Message;
 
 import java.io.File;
-import java.io.FileNotFoundException;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.InputStreamReader;
+import java.io.Reader;
 
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 
 import java.util.ArrayList;
@@ -286,14 +286,16 @@ public class GmailService {
                 return gmail;
             }
 
-            InputStream inputStream = getClass().getResourceAsStream("/credentials.json");
+            // The client secret lives outside the project, never on the classpath,
+            // so it can't end up in git or inside a jar or .app you share.
+            Path secretsFile = ClientSecretsLocator.locate(System.getenv(), Path.of(System.getProperty("user.home")));
+            ClientSecretsLocator.restrictToOwner(secretsFile);
 
-            if (inputStream == null) {
-                throw new FileNotFoundException("credentials.json not found in resources");
+            GoogleClientSecrets clientSecrets;
+
+            try (Reader reader = Files.newBufferedReader(secretsFile, StandardCharsets.UTF_8)) {
+                clientSecrets = GoogleClientSecrets.load(JSON_FACTORY, reader);
             }
-
-            GoogleClientSecrets clientSecrets =
-                    GoogleClientSecrets.load(JSON_FACTORY, new InputStreamReader(inputStream));
 
             var httpTransport = GoogleNetHttpTransport.newTrustedTransport();
 
@@ -309,8 +311,9 @@ public class GmailService {
                     .setAccessType("offline")
                     .build();
 
+            // The sign-in redirect is only accepted on this computer (localhost).
             LocalServerReceiver receiver =
-                    new LocalServerReceiver.Builder().setPort(8888).build();
+                    new LocalServerReceiver.Builder().setHost("localhost").setPort(8888).build();
 
             var credential = new AuthorizationCodeInstalledApp(flow, receiver)
                     .authorize("user");
