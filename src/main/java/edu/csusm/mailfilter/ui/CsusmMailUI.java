@@ -24,6 +24,8 @@ import javax.swing.JFileChooser;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
 import javax.swing.JList;
+import javax.swing.JMenuItem;
+import javax.swing.JPopupMenu;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JProgressBar;
@@ -54,6 +56,8 @@ import java.awt.event.ActionEvent;
 import java.awt.event.KeyEvent;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
+import java.awt.event.WindowAdapter;
+import java.awt.event.WindowEvent;
 
 import java.io.File;
 import java.io.IOException;
@@ -99,6 +103,9 @@ public class CsusmMailUI extends JFrame {
      */
     private List<Message> lastMessages = List.of();
 
+    /** True once the user said "Sign in" in the dialog, until that sign-in succeeds or fails. */
+    private boolean signInApproved;
+
     // Header
     private final JPanel header = new JPanel(new BorderLayout());
     private final JLabel title = new JLabel("CSUSM Mail Filter");
@@ -107,6 +114,7 @@ public class CsusmMailUI extends JFrame {
     private final JButton btnScan = new JButton("Scan inbox");
     private final JButton btnExport = new JButton("Export CSV");
     private final JButton btnTheme = new JButton("Dark mode");
+    private final JButton btnAccount = new JButton("Sign in");
     private final JTextField search = new HintTextField("Search sender, subject or reason", 20);
 
     // Tabs
@@ -150,7 +158,14 @@ public class CsusmMailUI extends JFrame {
     public CsusmMailUI() {
         super("CSUSM Mail Filter");
 
-        setDefaultCloseOperation(WindowConstants.EXIT_ON_CLOSE);
+        // Closing goes through closeApp() so an unsaved sign-in can be cancelled first.
+        setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
+        addWindowListener(new WindowAdapter() {
+            @Override
+            public void windowClosing(WindowEvent e) {
+                closeApp();
+            }
+        });
         setSize(1240, 780);
         setMinimumSize(new Dimension(900, 560));
         setLocationRelativeTo(null);
@@ -189,7 +204,7 @@ public class CsusmMailUI extends JFrame {
 
         SwingUtilities.invokeLater(() -> {
             split.setDividerLocation(0.46);
-            btnScan.doClick();
+            startUp();
         });
     }
 
@@ -225,6 +240,8 @@ public class CsusmMailUI extends JFrame {
         btnScan.addActionListener(this::doScan);
         btnExport.addActionListener(e -> exportCsv());
         btnTheme.addActionListener(e -> toggleTheme());
+        btnAccount.addActionListener(e -> showAccountMenu());
+        btnAccount.setToolTipText("Sign in, sign out, or stop keeping you signed in on this computer");
 
         JPanel left = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 0));
         left.setOpaque(false);
@@ -239,6 +256,7 @@ public class CsusmMailUI extends JFrame {
         right.add(btnScan);
         right.add(btnExport);
         right.add(btnTheme);
+        right.add(btnAccount);
 
         header.setBorder(BorderFactory.createEmptyBorder(12, 14, 12, 14));
         header.add(left, BorderLayout.WEST);
@@ -516,7 +534,9 @@ public class CsusmMailUI extends JFrame {
 
     private String emptyMessage(Category category, String query) {
         if (lastAnalysis == null) {
-            return "Scan your inbox to sort it into Safe, Unfiltered and Unsafe.";
+            return gmailService.isSignedIn() || gmailService.isRemembered()
+                    ? "Scan your inbox to sort it into Safe, Unfiltered and Unsafe."
+                    : "Sign in to Gmail to scan your inbox.";
         }
 
         if (!query.isEmpty()) {
@@ -554,6 +574,10 @@ public class CsusmMailUI extends JFrame {
     // ---- Scanning ----------------------------------------------------------
 
     private void doScan(ActionEvent ev) {
+        if (!ensureSignInChoice(null)) {
+            return;
+        }
+
         int top = (Integer) spTop.getValue();
 
         setBusy(true);
@@ -589,6 +613,7 @@ public class CsusmMailUI extends JFrame {
                 try {
                     ScanOutcome outcome = get();
                     lastMessages = outcome.fetched().messages();
+                    updateAccountButton();
                     showAnalysis(outcome.analysis());
 
                     String summary = String.format("Scanned %d messages in %.1f s. Safe %d, Unfiltered %d, Unsafe %d.",
@@ -614,7 +639,10 @@ public class CsusmMailUI extends JFrame {
                     Thread.currentThread().interrupt();
                     status("Scan was interrupted.");
                 } finally {
+                    // Signed in now, or the sign-in failed: either way, ask again next time if needed.
+                    signInApproved = false;
                     setBusy(false);
+                    updateAccountButton();
                 }
             }
         }.execute();
@@ -665,6 +693,159 @@ public class CsusmMailUI extends JFrame {
         return (message == null || message.isBlank())
                 ? error.getClass().getSimpleName()
                 : message;
+    }
+
+    // ---- Signing in and out --------------------------------------------------
+
+    /**
+     * Runs once at launch. A session saved by an older version (which never
+     * asked) is deleted. Then the app scans straight away only if the user
+     * chose "Keep me signed in"; otherwise it asks them to sign in.
+     */
+    private void startUp() {
+        boolean removedOldSession = GmailService.removeLegacySignIn();
+        updateAccountButton();
+
+        if (gmailService.hasSavedSignIn()) {
+            btnScan.doClick();
+            return;
+        }
+
+        String reason = removedOldSession
+                ? "This version no longer keeps you signed in unless you ask, so your old saved sign-in was removed."
+                : null;
+
+        if (ensureSignInChoice(reason)) {
+            btnScan.doClick();
+        } else {
+            showSelection();
+        }
+    }
+
+    /**
+     * Makes sure the user has chosen to sign in, asking with the sign-in
+     * dialog if needed. Returns false if they chose "Not now".
+     */
+    private boolean ensureSignInChoice(String reason) {
+        if (gmailService.isSignedIn() || gmailService.isRemembered() || signInApproved) {
+            return true;
+        }
+
+        SignInDialog.Choice choice = SignInDialog.ask(this, reason);
+
+        if (choice == SignInDialog.Choice.CANCEL) {
+            status("Not signed in. Click Sign in or Scan inbox when you're ready.");
+            return false;
+        }
+
+        gmailService.setRememberMe(choice == SignInDialog.Choice.SIGN_IN_AND_REMEMBER);
+        signInApproved = true;
+        status("Finish signing in on Google's page in your browser\u2026");
+        return true;
+    }
+
+    private void updateAccountButton() {
+        String email = gmailService.accountEmail();
+
+        if (gmailService.isSignedIn()) {
+            btnAccount.setText(email == null ? "Account" : email);
+        } else {
+            btnAccount.setText("Sign in");
+        }
+    }
+
+    private void showAccountMenu() {
+        if (!gmailService.isSignedIn()) {
+            if (btnScan.isEnabled()) {
+                btnScan.doClick();
+            }
+
+            return;
+        }
+
+        JPopupMenu menu = new JPopupMenu();
+        String email = gmailService.accountEmail();
+
+        JMenuItem who = new JMenuItem("Signed in as " + (email == null ? "your Google account" : email));
+        who.setEnabled(false);
+        menu.add(who);
+
+        JMenuItem remembered = new JMenuItem(gmailService.isRemembered()
+                ? "Kept signed in on this computer"
+                : "You'll be signed out when you close the app");
+        remembered.setEnabled(false);
+        menu.add(remembered);
+        menu.addSeparator();
+
+        if (gmailService.isRemembered()) {
+            JMenuItem forget = new JMenuItem("Forget me on this computer");
+            forget.setToolTipText("Deletes the saved sign-in. You'll sign in again each time you open the app.");
+            forget.addActionListener(e -> signOut(true));
+            menu.add(forget);
+        }
+
+        JMenuItem signOut = new JMenuItem("Sign out");
+        signOut.addActionListener(e -> signOut(false));
+        menu.add(signOut);
+
+        menu.show(btnAccount, 0, btnAccount.getHeight());
+    }
+
+    /**
+     * Signs out: cancels the session with Google, deletes any saved sign-in,
+     * and clears the downloaded mail from the window.
+     *
+     * @param signBackIn true for "Forget me on this computer": after forgetting,
+     *                   offer to sign in again without remembering
+     */
+    private void signOut(boolean signBackIn) {
+        setBusy(true);
+        status("Signing out\u2026");
+
+        new SwingWorker<Void, Void>() {
+            @Override
+            protected Void doInBackground() {
+                gmailService.signOut();
+                return null;
+            }
+
+            @Override
+            protected void done() {
+                setBusy(false);
+                lastMessages = List.of();
+                showAnalysis(null);
+                updateAccountButton();
+                status(signBackIn
+                        ? "This computer no longer keeps you signed in."
+                        : "Signed out. Your sign-in and downloaded mail were cleared from this computer.");
+
+                if (signBackIn && ensureSignInChoice("This computer no longer keeps you signed in. "
+                        + "Sign in again to keep scanning.")) {
+                    btnScan.doClick();
+                }
+            }
+        }.execute();
+    }
+
+    /**
+     * Closes the window. A sign-in the user didn't ask to keep is cancelled
+     * with Google first (waiting at most a few seconds if offline).
+     */
+    private void closeApp() {
+        setVisible(false);
+
+        Thread end = new Thread(gmailService::endSessionIfNotRemembered, "sign-out-on-close");
+        end.setDaemon(true);
+        end.start();
+
+        try {
+            end.join(5000);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+
+        dispose();
+        System.exit(0);
     }
 
     // ---- Actions -----------------------------------------------------------
@@ -793,6 +974,7 @@ public class CsusmMailUI extends JFrame {
     private void setBusy(boolean busy) {
         btnScan.setEnabled(!busy);
         btnExport.setEnabled(!busy);
+        btnAccount.setEnabled(!busy);
         spTop.setEnabled(!busy);
         progress.setVisible(busy);
         btnScan.setText(busy ? "Scanning…" : "Scan inbox");
