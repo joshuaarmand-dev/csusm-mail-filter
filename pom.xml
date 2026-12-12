@@ -59,6 +59,13 @@
             <version>2.11.0</version>
         </dependency>
 
+        <!-- Modern look and feel for the Swing UI (light and dark themes) -->
+        <dependency>
+            <groupId>com.formdev</groupId>
+            <artifactId>flatlaf</artifactId>
+            <version>3.5.4</version>
+        </dependency>
+
         <!-- Unit testing -->
         <dependency>
             <groupId>org.junit.jupiter</groupId>
@@ -101,8 +108,7 @@
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-shade-plugin</artifactId>
-                <version> 3.5.3
-                </version>
+                <version>3.5.3</version>
                 <executions>
                     <execution>
                         <phase>package</phase>

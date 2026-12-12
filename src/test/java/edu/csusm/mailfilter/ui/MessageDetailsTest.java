@@ -74,4 +74,48 @@ class MessageDetailsTest {
         assertTrue(text.contains("and 5 more"));
         assertFalse(text.contains("https://example.com/" + (MessageDetails.MAX_LINKS_SHOWN + 1)));
     }
+
+    @Test
+    void htmlEscapesEverythingFromTheEmail() {
+        Msg msg = new Msg("1", "<img src=x onerror=alert(1)> & \"quotes\"", "a@example.com", "", "https://x");
+        msg.fromName = "<b>Boss</b>";
+        msg.reasons = List.of("Link text shows <script>");
+
+        String html = MessageDetails.describeHtml(msg, Theme.LIGHT);
+
+        assertFalse(html.contains("<img"), "subject must not become markup");
+        assertFalse(html.contains("<b>Boss"), "sender name must not become markup");
+        assertFalse(html.contains("<script>"));
+        assertTrue(html.contains("&lt;img src=x onerror=alert(1)&gt; &amp; &quot;quotes&quot;"));
+    }
+
+    @Test
+    void htmlShowsVerdictForEachCategory() {
+        for (Category category : Category.values()) {
+            Msg msg = new Msg("1", "Hi", "a@example.com", "", "https://x");
+            msg.category = category;
+
+            String html = MessageDetails.describeHtml(msg, Theme.DARK);
+
+            assertTrue(html.contains(MessageDetails.escape(MessageDetails.headline(category))), category.name());
+            assertTrue(html.contains(MessageDetails.escape(category.fullName())), category.name());
+        }
+    }
+
+    @Test
+    void htmlWithNoSelectionAsksToPickAMessage() {
+        assertTrue(MessageDetails.describeHtml(null, Theme.LIGHT).contains("Select a message"));
+    }
+
+    @Test
+    void searchMatchesSenderSubjectAndReasons() {
+        Msg msg = new Msg("1", "Winter Fest", "studentlife@csusm.edu", "", "https://x");
+        msg.fromName = "CSUSM Student Life";
+        msg.reasons = List.of("Has a mailing-list unsubscribe header");
+
+        assertTrue(CsusmMailUI.matches(msg, "student life"));
+        assertTrue(CsusmMailUI.matches(msg, "winter"));
+        assertTrue(CsusmMailUI.matches(msg, "unsubscribe"));
+        assertFalse(CsusmMailUI.matches(msg, "canvas"));
+    }
 }

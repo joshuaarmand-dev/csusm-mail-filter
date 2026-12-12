@@ -53,7 +53,7 @@ class CsvExporterTest {
 
         assertEquals(CsvExporter.HEADER, lines[0]);
         assertTrue(lines[1].startsWith("Safe / General,"));
-        assertTrue(lines[2].startsWith("Unsafe / Unsafe,"));
+        assertTrue(lines[2].startsWith("Unsafe,"));
         assertTrue(lines[2].contains("Redirector: bit.ly; Risky TLD: .xyz"));
         assertEquals(3, lines.length);
     }

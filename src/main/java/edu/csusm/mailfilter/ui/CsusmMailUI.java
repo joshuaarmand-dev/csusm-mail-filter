@@ -1,6 +1,7 @@
 package edu.csusm.mailfilter.ui;
 
 import edu.csusm.mailfilter.model.Analysis;
+import edu.csusm.mailfilter.model.Category;
 import edu.csusm.mailfilter.model.Msg;
 import edu.csusm.mailfilter.service.EmailAnalyzer;
 import edu.csusm.mailfilter.service.GmailService;
@@ -11,35 +12,46 @@ import edu.csusm.mailfilter.util.EmailUtils;
 
 import com.google.api.services.gmail.model.Message;
 
+import javax.swing.AbstractAction;
+import javax.swing.BorderFactory;
+import javax.swing.Box;
+import javax.swing.BoxLayout;
+import javax.swing.DefaultListModel;
 import javax.swing.JButton;
+import javax.swing.JComponent;
+import javax.swing.JEditorPane;
 import javax.swing.JFileChooser;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
+import javax.swing.JList;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
+import javax.swing.JProgressBar;
 import javax.swing.JScrollPane;
 import javax.swing.JSpinner;
 import javax.swing.JSplitPane;
-import javax.swing.JTable;
-import javax.swing.JTabbedPane;
-import javax.swing.JTextArea;
+import javax.swing.JTextField;
+import javax.swing.KeyStroke;
 import javax.swing.ListSelectionModel;
-import javax.swing.RowSorter;
-import javax.swing.SortOrder;
 import javax.swing.SpinnerNumberModel;
+import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
-import javax.swing.UIManager;
 import javax.swing.WindowConstants;
-import javax.swing.table.TableRowSorter;
+import javax.swing.event.DocumentEvent;
+import javax.swing.event.DocumentListener;
 
 import java.awt.BorderLayout;
+import java.awt.CardLayout;
+import java.awt.Color;
 import java.awt.Cursor;
 import java.awt.Desktop;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.Font;
+import java.awt.Toolkit;
 import java.awt.event.ActionEvent;
+import java.awt.event.KeyEvent;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 
@@ -53,60 +65,94 @@ import java.nio.file.Path;
 
 import java.time.LocalDate;
 
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutionException;
 
+/**
+ * The main window. Three main tabs (Safe, Unfiltered, Unsafe) with sub-tabs
+ * under Safe and Unsafe, a message list, and a details panel that explains
+ * the verdict for the selected message.
+ */
 public class CsusmMailUI extends JFrame {
 
     private static final Path STORE_PATH =
             Path.of(System.getProperty("user.home"), ".csusm-filter", "companies.json");
 
-    private final JTable tblFiltered = new JTable();
-    private final JTable tblUnfiltered = new JTable();
-    private final JTable tblUnsafe = new JTable();
-
-    private final JLabel status = new JLabel("Ready");
-
-    private final JSpinner spTop =
-            new JSpinner(new SpinnerNumberModel(100, 25, 1000, 25));
-
-    private final JButton btnScan = new JButton("Scan");
-    private final JButton btnOpen = new JButton("Open message");
-    private final JButton btnExport = new JButton("Export CSV\u2026");
-    private final JButton btnAllow = new JButton("Allow domain");
-    private final JButton btnBlock = new JButton("Block domain");
-    private final JButton btnRemoveAllow = new JButton("Remove from Allow");
-    private final JButton btnRemoveBlock = new JButton("Remove from Block");
-
-    private final MailTableModel modelFiltered = new MailTableModel();
-    private final MailTableModel modelUnfiltered = new MailTableModel();
-    private final MailTableModel modelUnsafe = new MailTableModel();
-
-    private CompaniesStore store;
-
-    /** Result of the most recent successful scan, for CSV export. */
-    private Analysis lastAnalysis;
+    /** Sub-tabs for each main tab, in display order. Unfiltered has none. */
+    static final List<Category> SAFE_SUBTABS =
+            List.of(Category.SAFE_GENERAL, Category.SAFE_CANVAS, Category.SAFE_TEAMS);
+    static final List<Category> UNSAFE_SUBTABS = List.of(Category.UNSAFE, Category.SPAM);
 
     private final GmailService gmailService = new GmailService();
     private final EmailAnalyzer emailAnalyzer = new EmailAnalyzer(new LinkScanner());
+    private CompaniesStore store;
 
-    private final JTabbedPane tabs = new JTabbedPane();
+    /** Result of the most recent scan. */
+    private Analysis lastAnalysis;
 
-    private final JTextArea details = new JTextArea();
+    /**
+     * Messages from the most recent scan. After an allow/block change they are
+     * re-checked straight away, without downloading anything again.
+     */
+    private List<Message> lastMessages = List.of();
+
+    // Header
+    private final JPanel header = new JPanel(new BorderLayout());
+    private final JLabel title = new JLabel("CSUSM Mail Filter");
+    private final JLabel scanLabel = new JLabel("Scan latest");
+    private final JSpinner spTop = new JSpinner(new SpinnerNumberModel(100, 25, 1000, 25));
+    private final JButton btnScan = new JButton("Scan inbox");
+    private final JButton btnExport = new JButton("Export CSV");
+    private final JButton btnTheme = new JButton("Dark mode");
+    private final JTextField search = new HintTextField("Search sender, subject or reason", 20);
+
+    // Tabs
+    private final JPanel tabBar = new JPanel();
+    private final TabStrip mainTabs = new TabStrip(TabStrip.Size.MAIN);
+    private final TabStrip subTabs = new TabStrip(TabStrip.Size.SUB);
+
+    // Message list
+    private final DefaultListModel<Msg> listModel = new DefaultListModel<>();
+    private final JList<Msg> list = new JList<>(listModel);
+    private final JPanel listCards = new JPanel(new CardLayout());
+    private final JLabel emptyState = new JLabel("", SwingConstants.CENTER);
+    private final JScrollPane listScroll = new JScrollPane(list);
+
+    // Details
+    private final JEditorPane details = new JEditorPane();
+    private final JScrollPane detailsScroll = new JScrollPane(details);
+    private final JPanel detailsActions = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 10));
+    private final JButton btnOpen = new JButton("Open in Gmail");
+    private final JButton btnAllow = new JButton("Allow domain");
+    private final JButton btnBlock = new JButton("Block domain");
+    private final JButton btnForget = new JButton("Remove from lists");
+
+    // Status bar
+    private final JPanel statusBar = new JPanel(new BorderLayout(12, 0));
+    private final JLabel status = new JLabel("Ready");
+    private final JProgressBar progress = new JProgressBar();
+
+    private JSplitPane split;
 
     public static void main(String[] args) {
+        System.setProperty("apple.awt.application.appearance", "system");
+        System.setProperty("awt.useSystemAAFontSettings", "on");
+
         SwingUtilities.invokeLater(() -> {
-            setSystemLAF();
+            Theme.install(Theme.LIGHT);
             new CsusmMailUI().setVisible(true);
         });
     }
 
     public CsusmMailUI() {
-        super("CSUSM Mail Filter — Gmail Edition");
+        super("CSUSM Mail Filter");
 
         setDefaultCloseOperation(WindowConstants.EXIT_ON_CLOSE);
-        setSize(1100, 700);
+        setSize(1240, 780);
+        setMinimumSize(new Dimension(900, 560));
         setLocationRelativeTo(null);
 
         try {
@@ -115,114 +161,483 @@ public class CsusmMailUI extends JFrame {
             store = new CompaniesStore();
         }
 
-        setupTable(tblFiltered, modelFiltered);
-        setupTable(tblUnfiltered, modelUnfiltered);
-        setupTable(tblUnsafe, modelUnsafe);
+        buildHeader();
+        buildTabs();
+        buildList();
+        buildDetails();
+        buildStatusBar();
 
-        tabs.add("Filtered", new JScrollPane(tblFiltered));
-        tabs.add("Unfiltered", new JScrollPane(tblUnfiltered));
-        tabs.add("Unsafe ⚠️", new JScrollPane(tblUnsafe));
+        split = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, listCards, detailsPanel());
+        split.setResizeWeight(0.45);
+        split.setDividerSize(1);
+        split.setBorder(null);
+        split.setContinuousLayout(true);
 
-        JPanel top = new JPanel(new FlowLayout(FlowLayout.LEFT));
-        top.add(new JLabel("Scan latest:"));
-        top.add(spTop);
-        top.add(new JLabel("messages"));
-        top.add(btnScan);
-        top.add(btnOpen);
-        top.add(btnExport);
+        JPanel center = new JPanel(new BorderLayout());
+        center.add(tabBar, BorderLayout.NORTH);
+        center.add(split, BorderLayout.CENTER);
 
-        JPanel actions = new JPanel(new FlowLayout(FlowLayout.LEFT));
-        actions.add(btnAllow);
-        actions.add(btnBlock);
-        actions.add(btnRemoveAllow);
-        actions.add(btnRemoveBlock);
+        getContentPane().setLayout(new BorderLayout());
+        getContentPane().add(header, BorderLayout.NORTH);
+        getContentPane().add(center, BorderLayout.CENTER);
+        getContentPane().add(statusBar, BorderLayout.SOUTH);
 
-        JPanel bottom = new JPanel(new BorderLayout());
-        bottom.add(actions, BorderLayout.CENTER);
-        bottom.add(status, BorderLayout.SOUTH);
+        installShortcuts();
+        applyColors();
+        refreshTabs();
+        showSelection();
 
-        getContentPane().setLayout(new BorderLayout(8, 8));
-        getContentPane().add(top, BorderLayout.NORTH);
-        details.setEditable(false);
-        details.setLineWrap(true);
-        details.setWrapStyleWord(true);
-        details.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 12));
-        details.setText(MessageDetails.describe(null));
-
-        // Without explicit sizes the tables claim almost all the height and the
-        // details panel opens as a sliver.
-        tabs.setPreferredSize(new Dimension(1000, 340));
-        JScrollPane detailsScroll = new JScrollPane(details);
-        detailsScroll.setPreferredSize(new Dimension(1000, 200));
-
-        JSplitPane split = new JSplitPane(JSplitPane.VERTICAL_SPLIT, tabs, detailsScroll);
-        split.setResizeWeight(0.65);
-
-        tabs.addChangeListener(e -> updateDetails());
-
-        getContentPane().add(split, BorderLayout.CENTER);
-        getContentPane().add(bottom, BorderLayout.SOUTH);
-
-        btnScan.addActionListener(this::doScan);
-        btnOpen.addActionListener(e -> openSelected());
-        btnExport.addActionListener(e -> exportCsv());
-        btnAllow.addActionListener(e -> allowSelectedDomain());
-        btnBlock.addActionListener(e -> blockSelectedDomain());
-        btnRemoveAllow.addActionListener(e -> removeSelectedFrom("allow"));
-        btnRemoveBlock.addActionListener(e -> removeSelectedFrom("block"));
-
-        SwingUtilities.invokeLater(() -> btnScan.doClick());
+        SwingUtilities.invokeLater(() -> {
+            split.setDividerLocation(0.46);
+            btnScan.doClick();
+        });
     }
 
-    private void setupTable(JTable table, MailTableModel model) {
-        table.setModel(model);
-        table.setAutoCreateRowSorter(true);
-        table.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+    // ---- Building the window -----------------------------------------------
 
-        @SuppressWarnings("unchecked")
-        TableRowSorter<MailTableModel> sorter =
-                (TableRowSorter<MailTableModel>) table.getRowSorter();
+    private void buildHeader() {
+        title.setFont(Theme.font(17f, Font.BOLD));
+        title.setBorder(BorderFactory.createEmptyBorder(0, 4, 0, 0));
 
-        sorter.setSortKeys(List.of(new RowSorter.SortKey(2, SortOrder.DESCENDING)));
+        scanLabel.setFont(Theme.font(12f, Font.PLAIN));
+        spTop.setToolTipText("How many of your newest inbox messages to scan");
+        ((JSpinner.DefaultEditor) spTop.getEditor()).getTextField().setColumns(4);
 
-        table.getSelectionModel().addListSelectionListener(e -> {
+        search.setToolTipText("Search sender, subject or reason (Ctrl/Cmd+F)");
+        search.getDocument().addDocumentListener(new DocumentListener() {
+            @Override
+            public void insertUpdate(DocumentEvent e) {
+                showSelection();
+            }
+
+            @Override
+            public void removeUpdate(DocumentEvent e) {
+                showSelection();
+            }
+
+            @Override
+            public void changedUpdate(DocumentEvent e) {
+                showSelection();
+            }
+        });
+
+        btnScan.setFont(Theme.font(13f, Font.BOLD));
+        btnScan.addActionListener(this::doScan);
+        btnExport.addActionListener(e -> exportCsv());
+        btnTheme.addActionListener(e -> toggleTheme());
+
+        JPanel left = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 0));
+        left.setOpaque(false);
+        left.add(title);
+
+        JPanel right = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
+        right.setOpaque(false);
+        right.add(search);
+        right.add(Box.createHorizontalStrut(8));
+        right.add(scanLabel);
+        right.add(spTop);
+        right.add(btnScan);
+        right.add(btnExport);
+        right.add(btnTheme);
+
+        header.setBorder(BorderFactory.createEmptyBorder(12, 14, 12, 14));
+        header.add(left, BorderLayout.WEST);
+        header.add(right, BorderLayout.EAST);
+    }
+
+    private void buildTabs() {
+        mainTabs.setTabs(List.of(
+                new TabStrip.Tab(Category.Group.SAFE.label, () -> Theme.current().safe),
+                new TabStrip.Tab(Category.Group.UNFILTERED.label, () -> Theme.current().unfiltered),
+                new TabStrip.Tab(Category.Group.UNSAFE.label, () -> Theme.current().unsafe)));
+        mainTabs.onSelect(i -> {
+            refreshSubTabs(true);
+            showSelection();
+        });
+        subTabs.onSelect(i -> showSelection());
+
+        JPanel mainRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+        mainRow.setOpaque(false);
+        mainRow.add(mainTabs);
+
+        JPanel subRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+        subRow.setOpaque(false);
+        subRow.add(subTabs);
+
+        tabBar.setLayout(new BoxLayout(tabBar, BoxLayout.Y_AXIS));
+        tabBar.setBorder(BorderFactory.createEmptyBorder(12, 14, 6, 14));
+        mainRow.setAlignmentX(LEFT_ALIGNMENT);
+        subRow.setAlignmentX(LEFT_ALIGNMENT);
+        tabBar.add(mainRow);
+        tabBar.add(Box.createVerticalStrut(6));
+        tabBar.add(subRow);
+    }
+
+    private void buildList() {
+        list.setCellRenderer(new MessageRowRenderer());
+        list.setFixedCellHeight(MessageRowRenderer.ROW_HEIGHT);
+        list.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        list.addListSelectionListener(e -> {
             if (!e.getValueIsAdjusting()) {
                 updateDetails();
             }
         });
-
-        table.addMouseListener(new MouseAdapter() {
+        list.addMouseListener(new MouseAdapter() {
             @Override
             public void mouseClicked(MouseEvent e) {
-                if (e.getClickCount() == 2 && table.getSelectedRow() >= 0) {
+                if (e.getClickCount() == 2 && list.getSelectedValue() != null) {
                     openSelected();
                 }
             }
         });
+        list.getInputMap().put(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0), "open");
+        list.getActionMap().put("open", new AbstractAction() {
+            @Override
+            public void actionPerformed(ActionEvent e) {
+                openSelected();
+            }
+        });
 
-        table.setAutoResizeMode(JTable.AUTO_RESIZE_LAST_COLUMN);
-        table.getColumnModel().getColumn(0).setPreferredWidth(380);
-        table.getColumnModel().getColumn(1).setPreferredWidth(240);
-        table.getColumnModel().getColumn(2).setPreferredWidth(120);
-        table.getColumnModel().getColumn(3).setPreferredWidth(600);
+        listScroll.setBorder(null);
+        emptyState.setFont(Theme.font(13f, Font.PLAIN));
+
+        listCards.add(listScroll, "list");
+        listCards.add(emptyState, "empty");
     }
+
+    private void buildDetails() {
+        details.setContentType("text/html");
+        details.setEditable(false);
+        details.putClientProperty(JEditorPane.HONOR_DISPLAY_PROPERTIES, true);
+        details.setFont(Theme.base());
+        detailsScroll.setBorder(null);
+
+        btnOpen.setFont(Theme.font(13f, Font.BOLD));
+        btnOpen.addActionListener(e -> openSelected());
+        btnAllow.addActionListener(e -> allowSelectedDomain());
+        btnBlock.addActionListener(e -> blockSelectedDomain());
+        btnForget.addActionListener(e -> forgetSelectedDomain());
+
+        btnAllow.setToolTipText("Trust this sender's domain. Verified mail from it will be filed under Safe.");
+        btnBlock.setToolTipText("Always file mail from this sender's domain under Unsafe.");
+        btnForget.setToolTipText("Remove this sender's domain from both the allow and block lists.");
+
+        detailsActions.add(btnOpen);
+        detailsActions.add(btnAllow);
+        detailsActions.add(btnBlock);
+        detailsActions.add(btnForget);
+    }
+
+    private JComponent detailsPanel() {
+        JPanel panel = new JPanel(new BorderLayout());
+        panel.add(detailsScroll, BorderLayout.CENTER);
+        panel.add(detailsActions, BorderLayout.SOUTH);
+        return panel;
+    }
+
+    private void buildStatusBar() {
+        status.setFont(Theme.font(12f, Font.PLAIN));
+        progress.setPreferredSize(new Dimension(180, 6));
+        progress.setVisible(false);
+        progress.setBorderPainted(false);
+
+        JPanel progressHolder = new JPanel(new FlowLayout(FlowLayout.RIGHT, 0, 4));
+        progressHolder.setOpaque(false);
+        progressHolder.add(progress);
+
+        statusBar.setBorder(BorderFactory.createEmptyBorder(6, 16, 6, 16));
+        statusBar.add(status, BorderLayout.CENTER);
+        statusBar.add(progressHolder, BorderLayout.EAST);
+    }
+
+    private void installShortcuts() {
+        int menuKey = Toolkit.getDefaultToolkit().getMenuShortcutKeyMaskEx();
+        JComponent root = getRootPane();
+
+        root.getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW)
+                .put(KeyStroke.getKeyStroke(KeyEvent.VK_F, menuKey), "search");
+        root.getActionMap().put("search", new AbstractAction() {
+            @Override
+            public void actionPerformed(ActionEvent e) {
+                search.requestFocusInWindow();
+                search.selectAll();
+            }
+        });
+
+        root.getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW)
+                .put(KeyStroke.getKeyStroke(KeyEvent.VK_R, menuKey), "scan");
+        root.getActionMap().put("scan", new AbstractAction() {
+            @Override
+            public void actionPerformed(ActionEvent e) {
+                if (btnScan.isEnabled()) {
+                    btnScan.doClick();
+                }
+            }
+        });
+    }
+
+    /** Re-applies theme colors to the parts that don't come from the look and feel. */
+    private void applyColors() {
+        Theme t = Theme.current();
+
+        header.setBackground(t.brand);
+        title.setForeground(Color.WHITE);
+        scanLabel.setForeground(new Color(255, 255, 255, 200));
+
+        tabBar.setBackground(t.background);
+        list.setBackground(t.surface);
+        listScroll.getViewport().setBackground(t.surface);
+        emptyState.setOpaque(true);
+        emptyState.setBackground(t.surface);
+        emptyState.setForeground(t.mutedText);
+
+        details.setBackground(t.surface);
+        detailsScroll.getViewport().setBackground(t.surface);
+        detailsActions.setBackground(t.surface);
+        detailsActions.setBorder(BorderFactory.createMatteBorder(1, 0, 0, 0, t.line));
+
+        statusBar.setBackground(t.background);
+        statusBar.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createMatteBorder(1, 0, 0, 0, t.line),
+                BorderFactory.createEmptyBorder(6, 16, 6, 16)));
+        status.setForeground(t.mutedText);
+
+        // Switching look and feel resets borders, so set them again every time.
+        listScroll.setBorder(null);
+        detailsScroll.setBorder(null);
+        listCards.setBorder(BorderFactory.createMatteBorder(1, 0, 0, 1, t.line));
+        detailsScroll.setBorder(BorderFactory.createMatteBorder(1, 0, 0, 0, t.line));
+        if (split != null) {
+            split.setBorder(null);
+            split.setBackground(t.line);
+        }
+
+        btnTheme.setText(t.dark ? "Light mode" : "Dark mode");
+        updateDetails();
+        repaint();
+    }
+
+    private void toggleTheme() {
+        Theme.switchTo(Theme.current().dark ? Theme.LIGHT : Theme.DARK);
+        applyColors();
+    }
+
+    // ---- What's shown ------------------------------------------------------
+
+    private Category.Group selectedGroup() {
+        return Category.Group.values()[mainTabs.selected()];
+    }
+
+    private List<Category> subTabsFor(Category.Group group) {
+        return switch (group) {
+            case SAFE -> SAFE_SUBTABS;
+            case UNSAFE -> UNSAFE_SUBTABS;
+            case UNFILTERED -> List.of();
+        };
+    }
+
+    /** The category the list shows, or null for Unfiltered (which has no sub-tabs). */
+    private Category selectedCategory() {
+        List<Category> subs = subTabsFor(selectedGroup());
+        return subs.isEmpty() ? Category.UNFILTERED : subs.get(Math.min(subTabs.selected(), subs.size() - 1));
+    }
+
+    private void refreshTabs() {
+        Category.Group[] groups = Category.Group.values();
+
+        for (int i = 0; i < groups.length; i++) {
+            mainTabs.setCount(i, lastAnalysis == null ? 0 : lastAnalysis.inGroup(groups[i]).size());
+        }
+
+        refreshSubTabs(false);
+    }
+
+    private void refreshSubTabs(boolean groupChanged) {
+        List<Category> subs = subTabsFor(selectedGroup());
+        int keep = groupChanged ? 0 : subTabs.selected();
+        List<TabStrip.Tab> tabs = new ArrayList<>();
+
+        for (Category category : subs) {
+            TabStrip.Tab tab = new TabStrip.Tab(category.label, () -> Theme.current().colorOf(category));
+            tab.count = lastAnalysis == null ? 0 : lastAnalysis.get(category).size();
+            tabs.add(tab);
+        }
+
+        subTabs.setTabs(tabs);
+
+        if (!subs.isEmpty()) {
+            subTabs.select(Math.min(keep, subs.size() - 1));
+        }
+
+        subTabs.setVisible(!subs.isEmpty());
+        tabBar.revalidate();
+    }
+
+    /** Fills the list for the selected tab and search text, newest first. */
+    private void showSelection() {
+        Category category = selectedCategory();
+        String query = search.getText().strip().toLowerCase(Locale.ROOT);
+        String keepId = list.getSelectedValue() == null ? null : list.getSelectedValue().id;
+
+        List<Msg> messages = new ArrayList<>(lastAnalysis == null ? List.of() : lastAnalysis.get(category));
+        messages.removeIf(m -> !query.isEmpty() && !matches(m, query));
+        messages.sort(Comparator.comparingLong((Msg m) -> m.receivedMillis).reversed());
+
+        listModel.clear();
+        messages.forEach(listModel::addElement);
+
+        CardLayout cards = (CardLayout) listCards.getLayout();
+
+        if (messages.isEmpty()) {
+            emptyState.setText(emptyMessage(category, query));
+            cards.show(listCards, "empty");
+        } else {
+            cards.show(listCards, "list");
+            int index = 0;
+
+            for (int i = 0; keepId != null && i < messages.size(); i++) {
+                if (messages.get(i).id.equals(keepId)) {
+                    index = i;
+                }
+            }
+
+            list.setSelectedIndex(index);
+            list.ensureIndexIsVisible(index);
+        }
+
+        updateDetails();
+    }
+
+    static boolean matches(Msg msg, String query) {
+        String haystack = String.join(" ", msg.senderLabel(), msg.from, msg.subject, msg.snippet,
+                String.join(" ", msg.reasons)).toLowerCase(Locale.ROOT);
+        return haystack.contains(query);
+    }
+
+    private String emptyMessage(Category category, String query) {
+        if (lastAnalysis == null) {
+            return "Scan your inbox to sort it into Safe, Unfiltered and Unsafe.";
+        }
+
+        if (!query.isEmpty()) {
+            return "No messages here match “" + query + "”.";
+        }
+
+        return switch (category) {
+            case SAFE_GENERAL -> "No verified mail from CSUSM or your allowed domains in this scan.";
+            case SAFE_CANVAS -> "No Canvas notifications in this scan.";
+            case SAFE_TEAMS -> "No Teams notifications in this scan.";
+            case UNFILTERED -> "Nothing unfiltered. Every message matched a list or a rule.";
+            case SPAM -> "No promotions or bulk mail in this scan.";
+            case UNSAFE -> "No unsafe messages in this scan.";
+        };
+    }
+
+    private void updateDetails() {
+        Msg msg = list.getSelectedValue();
+        details.setText(MessageDetails.describeHtml(msg, Theme.current()));
+        details.setCaretPosition(0);
+
+        boolean hasSelection = msg != null;
+        btnOpen.setEnabled(hasSelection && btnScan.isEnabled());
+        btnAllow.setEnabled(hasSelection && btnScan.isEnabled());
+        btnBlock.setEnabled(hasSelection && btnScan.isEnabled());
+        btnForget.setEnabled(hasSelection && btnScan.isEnabled());
+    }
+
+    private void showAnalysis(Analysis analysis) {
+        lastAnalysis = analysis;
+        refreshTabs();
+        showSelection();
+    }
+
+    // ---- Scanning ----------------------------------------------------------
 
     private void doScan(ActionEvent ev) {
         int top = (Integer) spTop.getValue();
 
-        disableControls(true);
-        status("Authenticating…");
+        setBusy(true);
+        status("Signing in to Gmail…");
+        progress.setIndeterminate(true);
+
+        new SwingWorker<ScanOutcome, Void>() {
+            @Override
+            protected ScanOutcome doInBackground() throws Exception {
+                long started = System.nanoTime();
+
+                GmailService.FetchResult fetched = gmailService.fetchRecentInbox(top, (done, total) ->
+                        SwingUtilities.invokeLater(() -> {
+                            progress.setIndeterminate(false);
+                            progress.setMaximum(Math.max(1, total));
+                            progress.setValue(done);
+                            status("Downloading " + done + " of " + total + " messages…");
+                        }));
+
+                SwingUtilities.invokeLater(() -> {
+                    progress.setIndeterminate(true);
+                    status("Checking senders, links and attachments…");
+                });
+
+                Analysis analysis = emailAnalyzer.analyzeMessages(fetched.messages(), store);
+                double seconds = (System.nanoTime() - started) / 1e9;
+
+                return new ScanOutcome(fetched, analysis, seconds);
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    ScanOutcome outcome = get();
+                    lastMessages = outcome.fetched().messages();
+                    showAnalysis(outcome.analysis());
+
+                    String summary = String.format("Scanned %d messages in %.1f s. Safe %d, Unfiltered %d, Unsafe %d.",
+                            outcome.analysis().total(), outcome.seconds(),
+                            outcome.analysis().safe().size(),
+                            outcome.analysis().unfiltered().size(),
+                            outcome.analysis().unsafe().size());
+
+                    int failed = outcome.fetched().failedIds().size();
+
+                    if (failed > 0) {
+                        summary += " " + failed + " couldn't be downloaded because Gmail was busy. Scan again to retry them.";
+                    }
+
+                    status(summary);
+                } catch (ExecutionException ex) {
+                    // get() wraps whatever doInBackground threw; show the real error.
+                    Throwable cause = (ex.getCause() != null) ? ex.getCause() : ex;
+                    cause.printStackTrace();
+                    status("Scan failed.");
+                    error("Scan failed: " + describe(cause));
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    status("Scan was interrupted.");
+                } finally {
+                    setBusy(false);
+                }
+            }
+        }.execute();
+    }
+
+    private record ScanOutcome(GmailService.FetchResult fetched, Analysis analysis, double seconds) {
+    }
+
+    /**
+     * Re-checks the last scan's messages against the updated allow/block lists.
+     * Nothing is downloaded, so this takes well under a second.
+     */
+    private void recheckWithUpdatedLists(String change) {
+        if (lastMessages.isEmpty()) {
+            status(change + ".");
+            return;
+        }
+
+        List<Message> messages = lastMessages;
 
         new SwingWorker<Analysis, Void>() {
             @Override
-            protected Analysis doInBackground() throws Exception {
-                statusBG("Fetching " + top + " messages…");
-
-                List<Message> messages = gmailService.fetchRecentInbox(top,
-                        (done, total) -> statusBG("Fetching message " + done + " of " + total + "\u2026")).messages();
-
-                statusBG("Scanning for domains and link safety…");
-
+            protected Analysis doInBackground() {
                 return emailAnalyzer.analyzeMessages(messages, store);
             }
 
@@ -230,29 +645,15 @@ public class CsusmMailUI extends JFrame {
             protected void done() {
                 try {
                     Analysis analysis = get();
-                    lastAnalysis = analysis;
-
-                    modelFiltered.set(analysis.safe());
-                    modelUnfiltered.set(analysis.unfiltered());
-                    modelUnsafe.set(analysis.unsafe());
-                    updateDetails();
-
-                    status(String.format(
-                            "Scan complete — Filtered: %d | Unfiltered: %d | Unsafe: %d",
-                            analysis.safe().size(),
-                            analysis.unfiltered().size(),
-                            analysis.unsafe().size()
-                    ));
+                    showAnalysis(analysis);
+                    status(String.format("%s. Re-checked %d messages: Safe %d, Unfiltered %d, Unsafe %d.",
+                            change, messages.size(), analysis.safe().size(),
+                            analysis.unfiltered().size(), analysis.unsafe().size()));
                 } catch (ExecutionException ex) {
-                    // get() wraps whatever doInBackground threw; show the real error.
                     Throwable cause = (ex.getCause() != null) ? ex.getCause() : ex;
-                    cause.printStackTrace();
-                    error("Scan failed: " + describe(cause));
+                    error("Re-check failed: " + describe(cause));
                 } catch (InterruptedException ex) {
                     Thread.currentThread().interrupt();
-                    error("Scan was interrupted.");
-                } finally {
-                    disableControls(false);
                 }
             }
         }.execute();
@@ -266,17 +667,29 @@ public class CsusmMailUI extends JFrame {
                 : message;
     }
 
-    private void allowSelectedDomain() {
-        Msg msg = anySelected();
+    // ---- Actions -----------------------------------------------------------
+
+    private String selectedDomain() {
+        Msg msg = list.getSelectedValue();
 
         if (msg == null) {
-            return;
+            return null;
         }
 
         String domain = EmailUtils.senderDomain(msg.from);
 
         if (domain.isBlank()) {
-            info("No sender domain found.");
+            status("This message has no sender domain.");
+            return null;
+        }
+
+        return domain;
+    }
+
+    private void allowSelectedDomain() {
+        String domain = selectedDomain();
+
+        if (domain == null) {
             return;
         }
 
@@ -284,20 +697,13 @@ public class CsusmMailUI extends JFrame {
             saveStore();
         }
 
-        info("Allowed: " + domain + ". Rescan to apply.");
+        recheckWithUpdatedLists("Allowed " + domain);
     }
 
     private void blockSelectedDomain() {
-        Msg msg = anySelected();
+        String domain = selectedDomain();
 
-        if (msg == null) {
-            return;
-        }
-
-        String domain = EmailUtils.senderDomain(msg.from);
-
-        if (domain.isBlank()) {
-            info("No sender domain found.");
+        if (domain == null) {
             return;
         }
 
@@ -305,33 +711,43 @@ public class CsusmMailUI extends JFrame {
             saveStore();
         }
 
-        info("Blocked: " + domain + ". Rescan to apply.");
+        recheckWithUpdatedLists("Blocked " + domain);
     }
 
-    private void removeSelectedFrom(String list) {
-        Msg msg = anySelected();
+    private void forgetSelectedDomain() {
+        String domain = selectedDomain();
+
+        if (domain == null) {
+            return;
+        }
+
+        boolean changed = store.removeAllowed(domain) | store.removeBlocked(domain);
+
+        if (changed) {
+            saveStore();
+            recheckWithUpdatedLists("Removed " + domain + " from your lists");
+        } else {
+            status(domain + " isn't on your allow or block list.");
+        }
+    }
+
+    private void openSelected() {
+        Msg msg = list.getSelectedValue();
 
         if (msg == null) {
             return;
         }
 
-        String domain = EmailUtils.senderDomain(msg.from);
-
-        boolean changed = "allow".equals(list)
-                ? store.removeAllowed(domain)
-                : store.removeBlocked(domain);
-
-        if (changed) {
-            saveStore();
-            info("Removed " + domain + " from " + list + ".");
-        } else {
-            info(domain + " not in " + list + " list.");
+        try {
+            Desktop.getDesktop().browse(URI.create(msg.webLink));
+        } catch (Exception ex) {
+            error("Couldn't open Gmail: " + ex.getMessage());
         }
     }
 
     private void exportCsv() {
         if (lastAnalysis == null) {
-            info("Run a scan first.");
+            status("Run a scan first, then export.");
             return;
         }
 
@@ -370,103 +786,25 @@ public class CsusmMailUI extends JFrame {
         try {
             store.save(STORE_PATH);
         } catch (IOException e) {
-            error("Failed to save list: " + e.getMessage());
+            error("Couldn't save your allow and block lists: " + e.getMessage());
         }
     }
 
-    private Msg anySelected() {
-        Msg msg = selectedMsg();
-
-        if (msg == null) {
-            info("Select a message first.");
-        }
-
-        return msg;
-    }
-
-    /** The selected message in the current tab, or null. Never shows a dialog. */
-    private Msg selectedMsg() {
-        JTable table = currentTable();
-        int row = table.getSelectedRow();
-
-        if (row < 0) {
-            return null;
-        }
-
-        int modelRow = table.convertRowIndexToModel(row);
-
-        return ((MailTableModel) table.getModel()).getMsgAt(modelRow);
-    }
-
-    private void updateDetails() {
-        details.setText(MessageDetails.describe(selectedMsg()));
-        details.setCaretPosition(0);
-    }
-
-    private JTable currentTable() {
-        JScrollPane pane = (JScrollPane) tabs.getSelectedComponent();
-        return (JTable) pane.getViewport().getView();
-    }
-
-    private void openSelected() {
-        Msg msg = anySelected();
-
-        if (msg == null) {
-            return;
-        }
-
-        try {
-            Desktop.getDesktop().browse(URI.create(msg.webLink));
-        } catch (Exception ex) {
-            error("Open failed: " + ex.getMessage());
-        }
-    }
-
-    private void disableControls(boolean busy) {
+    private void setBusy(boolean busy) {
         btnScan.setEnabled(!busy);
-        btnOpen.setEnabled(!busy);
         btnExport.setEnabled(!busy);
-        btnAllow.setEnabled(!busy);
-        btnBlock.setEnabled(!busy);
-        btnRemoveAllow.setEnabled(!busy);
-        btnRemoveBlock.setEnabled(!busy);
         spTop.setEnabled(!busy);
-
-        setCursor(Cursor.getPredefinedCursor(
-                busy ? Cursor.WAIT_CURSOR : Cursor.DEFAULT_CURSOR
-        ));
+        progress.setVisible(busy);
+        btnScan.setText(busy ? "Scanning…" : "Scan inbox");
+        setCursor(Cursor.getPredefinedCursor(busy ? Cursor.WAIT_CURSOR : Cursor.DEFAULT_CURSOR));
+        updateDetails();
     }
 
     private void status(String message) {
         status.setText(message);
     }
 
-    private void statusBG(String message) {
-        SwingUtilities.invokeLater(() -> status.setText(message));
-    }
-
-    private void info(String message) {
-        JOptionPane.showMessageDialog(
-                this,
-                message,
-                "Info",
-                JOptionPane.INFORMATION_MESSAGE
-        );
-    }
-
     private void error(String message) {
-        JOptionPane.showMessageDialog(
-                this,
-                message,
-                "Error",
-                JOptionPane.ERROR_MESSAGE
-        );
-    }
-
-    private static void setSystemLAF() {
-        try {
-            UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName());
-        } catch (Exception ignored) {
-        }
+        JOptionPane.showMessageDialog(this, message, "CSUSM Mail Filter", JOptionPane.ERROR_MESSAGE);
     }
 }

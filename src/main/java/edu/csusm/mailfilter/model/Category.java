@@ -51,6 +51,6 @@ public enum Category {
 
     /** "Safe / Canvas" style name, used in exports and the details panel. */
     public String fullName() {
-        return group == Group.UNFILTERED ? group.label : group.label + " / " + label;
+        return label.equals(group.label) ? group.label : group.label + " / " + label;
     }
 }

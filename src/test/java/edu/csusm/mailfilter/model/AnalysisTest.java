@@ -33,6 +33,7 @@ class AnalysisTest {
         assertEquals("Safe / Canvas", Category.SAFE_CANVAS.fullName());
         assertEquals("Unsafe / Spam & promotions", Category.SPAM.fullName());
         assertEquals("Unfiltered", Category.UNFILTERED.fullName());
+        assertEquals("Unsafe", Category.UNSAFE.fullName());
     }
 
     @Test
