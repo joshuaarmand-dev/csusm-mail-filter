@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: [ main ]
 
+# The build only needs to read the code. Limiting the token means a
+# compromised dependency or action can't push to the repository.
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest

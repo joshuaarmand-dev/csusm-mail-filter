@@ -3,6 +3,22 @@
 All notable changes to CSUSM Mail Filter. Versions follow [semantic versioning](https://semver.org/):
 a major version for big changes to how the app works or looks, a minor version for smaller new features.
 
+## 2.1.0: Gmail sign-in update
+
+You now sign in each time you open the app, and the app only remembers you if you ask.
+
+### Sign-in
+- A sign-in window opens at launch. You finish on Google's page and choose your account every time.
+- **Keep me signed in on this computer** is off by default. Without it, your sign-in is held in memory only and cancelled with Google when you close the app.
+- New **account menu** at the top right: see who you're signed in as, **Sign out**, or **Forget me on this computer**. Both cancel the session with Google and clear downloaded mail from the window.
+- The sign-in older versions saved without asking (`~/.csusm-filter/tokens`) is removed on first start.
+
+### Security
+- `credentials.json` now lives in `~/.csusm-filter`, outside the project, so it can't be committed or bundled into a jar or `.app`. The build also refuses to include it. **Move your file there when you update** (see the README).
+- A secret-scanning check (gitleaks) runs on every push and pull request.
+- GitHub Actions run with a read-only token.
+- 174 unit tests.
+
 ## 2.0.0: New tabs and redesigned interface
 
 The biggest update so far. Mail is now sorted into three main tabs with sub-tabs, and the whole interface has been rebuilt.

@@ -111,6 +111,8 @@ The From line of an email is just text, and anyone can type `it@csusm.edu`. Gmai
 
 ## Using the app
 
+- **Signing in.** You sign in each time you open the app, and you're signed out when you close it. To skip that on your own computer, tick **Keep me signed in on this computer** in the sign-in window. Leave it off on shared or lab computers.
+- **Account menu.** The button at the top right shows who you're signed in as. **Sign out** ends the session, and **Forget me on this computer** deletes a kept sign-in so you'll be asked again next time. Both cancel the session with Google and clear the downloaded mail from the window.
 - **Scan inbox** downloads your newest messages (25 to 1,000) and sorts them. Downloads go 50 at a time, so 100 messages take a few seconds. A second scan only downloads new mail.
 - Click a message to see its **verdict** and every reason behind it.
 - **Open in Gmail** (or double-click, or press Enter) opens the message in your browser.
@@ -136,13 +138,15 @@ The From line of an email is just text, and anyone can type `it@csusm.edu`. Gmai
 
 1. In [Google Cloud Console](https://console.cloud.google.com/), enable the Gmail API for your project.
 2. Under **APIs & Services → Credentials**, create an **OAuth client ID** of type **Desktop app**.
-3. Download the JSON file and save it as:
+3. Download the JSON file and save it **outside the project**, in the app's folder in your home directory:
 
-   ```text
-   src/main/resources/credentials.json
+   ```bash
+   mkdir -p ~/.csusm-filter
+   mv ~/Downloads/client_secret_*.json ~/.csusm-filter/credentials.json
+   chmod 600 ~/.csusm-filter/credentials.json
    ```
 
-   This path is in `.gitignore`, so it won't be committed.
+   Keeping it out of the project means it can't be committed to git or bundled into a jar or `.app` you share. To keep it somewhere else, set the `CSUSM_FILTER_CREDENTIALS` environment variable to its path. The app won't read credentials from `src/main/resources`; if you have an old copy there, move it.
 
 ### 2. Run it
 
@@ -150,7 +154,7 @@ The From line of an email is just text, and anyone can type `it@csusm.edu`. Gmai
 mvn exec:java
 ```
 
-The first run opens your browser to sign in to Google. The app asks for **read-only** Gmail access: it can't send, delete or change anything.
+Each time the app opens, it asks you to sign in. You finish on Google's page in your browser, where you pick your account. The app asks for **read-only** Gmail access: it can't send, delete or change anything.
 
 ### Or build a standalone app
 
@@ -163,19 +167,28 @@ java -jar target/csusm-mail-filter.jar
 
 | What | Where |
 |---|---|
-| Google sign-in token | `~/.csusm-filter/tokens` |
+| Google OAuth client file | `~/.csusm-filter/credentials.json` (owner-only) |
+| Your sign-in | In memory only, gone when you close the app. Saved to `~/.csusm-filter/saved-sign-in` (owner-only) only if you choose **Keep me signed in** |
 | Allow and block lists | `~/.csusm-filter/companies.json` |
 
-To sign out, delete the `tokens` folder. If you signed in with an older version that asked for more than read-only access, delete it once so the broader token is replaced.
+Older versions saved your sign-in automatically in `~/.csusm-filter/tokens`. This version deletes that folder the first time it starts, then asks you to sign in.
 
 ---
 
-## Privacy
+## Privacy and security
 
-- You sign in through Google's own page. Your password never passes through the app.
-- Gmail access is read-only.
-- All checks run on your computer. No email content is sent to any server.
-- Downloaded messages are kept in memory only while the app is open.
+- You sign in through Google's own page, choosing your account each time. Your password never passes through the app.
+- **Nothing is remembered unless you ask.** By default your sign-in exists only in memory. When you close the app or sign out, the app also asks Google to cancel the session, so a copied token stops working. A kept sign-in is saved only after you tick **Keep me signed in on this computer**, and **Forget me on this computer** deletes and cancels it.
+- Gmail access is **read-only**: the app can't send, delete or change mail.
+- All checks run on your computer. No email content is sent to any server, and downloaded messages are kept in memory only while the app is open.
+- **No secrets in the code or the repository.** The OAuth client file (and a kept sign-in, if you choose one) live in `~/.csusm-filter`, outside the project, with owner-only permissions.
+- **No secrets in builds.** Maven is set to leave `credentials.json`, `client_secret*.json`, keys and tokens out of `target/`, the jar and any packaged app, even if a copy is left in `src/main/resources`.
+- **Secret scanning.** A GitHub Action ([gitleaks](https://github.com/gitleaks/gitleaks)) checks every push and pull request for passwords, API keys and private keys, and fails the check if it finds one. `.gitignore` also blocks common secret files.
+- **Least-privilege CI.** Workflows run with a read-only GitHub token.
+- The sign-in redirect is only accepted on `localhost`.
+- Email content shown in the app is HTML-escaped, so a malicious subject can't inject markup, and CSV exports neutralize spreadsheet formulas.
+
+If you think your client secret has leaked, open **Google Cloud Console → APIs & Services → Credentials**, add a new secret to your OAuth client, delete the old one, and download the new file to `~/.csusm-filter/credentials.json`.
 
 ---
 
@@ -185,7 +198,7 @@ To sign out, delete the `tokens` folder. If you signed in with an older version 
 mvn test
 ```
 
-There are 159 unit tests, and none of them need a Gmail account. They cover every detector, including the cases each one must *not* flag: other Cal State `.edu` domains, Canvas links on `csusm.instructure.com`, a friend's short Gmail message, a CS course email that mentions "cryptography". GitHub Actions runs them on every push and pull request.
+There are 174 unit tests, and none of them need a Gmail account. They cover every detector, including the cases each one must *not* flag: other Cal State `.edu` domains, Canvas links on `csusm.instructure.com`, a friend's short Gmail message, a CS course email that mentions "cryptography". GitHub Actions runs them on every push and pull request.
 
 ---
 
@@ -193,9 +206,12 @@ There are 159 unit tests, and none of them need a Gmail account. They cover ever
 
 ```
 src/main/java/edu/csusm/mailfilter/
-├── ui/        CsusmMailUI (window), TabStrip, MessageRowRenderer, MessageDetails (verdict panel), Theme
+├── ui/        CsusmMailUI (window), SignInDialog, TabStrip, MessageRowRenderer,
+│              MessageDetails (verdict panel), Theme
 ├── service/   GmailService (sign-in, batched download, cache)
 │              EmailAnalyzer (runs every check and files each message)
+│              ClientSecretsLocator (finds credentials outside the project)
+│              SavedSignIn ("Keep me signed in": save, forget, revoke)
 │              SenderAuth, SenderChecks, ScamChecks, BulkMailDetector,
 │              NotificationSources, LinkScanner, AttachmentChecks
 ├── model/     Msg, Category, Analysis, LinkScanResult

@@ -1,5 +1,7 @@
 package edu.csusm.mailfilter.service;
 
+import com.google.api.client.auth.oauth2.AuthorizationCodeRequestUrl;
+import com.google.api.client.auth.oauth2.Credential;
 import com.google.api.client.extensions.java6.auth.oauth2.AuthorizationCodeInstalledApp;
 import com.google.api.client.extensions.jetty.auth.oauth2.LocalServerReceiver;
 import com.google.api.client.googleapis.auth.oauth2.GoogleAuthorizationCodeFlow;
@@ -11,18 +13,19 @@ import com.google.api.client.googleapis.json.GoogleJsonError;
 import com.google.api.client.http.HttpHeaders;
 import com.google.api.client.json.JsonFactory;
 import com.google.api.client.json.gson.GsonFactory;
+import com.google.api.client.util.store.DataStoreFactory;
 import com.google.api.client.util.store.FileDataStoreFactory;
+import com.google.api.client.util.store.MemoryDataStoreFactory;
 import com.google.api.services.gmail.Gmail;
 import com.google.api.services.gmail.GmailScopes;
 import com.google.api.services.gmail.model.ListMessagesResponse;
 import com.google.api.services.gmail.model.Message;
 
-import java.io.File;
-import java.io.FileNotFoundException;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.InputStreamReader;
+import java.io.Reader;
 
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 
 import java.util.ArrayList;
@@ -37,13 +40,8 @@ public class GmailService {
     private static final String APPLICATION_NAME = "CSUSM Mail Filter (Gmail)";
     private static final JsonFactory JSON_FACTORY = GsonFactory.getDefaultInstance();
 
-    private static final Path TOKENS_DIR_PATH =
-            Path.of(System.getProperty("user.home"), ".csusm-filter", "tokens");
-
     /**
-     * Read-only access is all the app needs. If you previously signed in when
-     * the app also asked for GMAIL_MODIFY, delete ~/.csusm-filter/tokens so the
-     * old, broader token is replaced on the next sign-in.
+     * Read-only access is all the app needs.
      */
     private static final List<String> SCOPES = List.of(GmailScopes.GMAIL_READONLY);
 
@@ -63,7 +61,12 @@ public class GmailService {
     static final int CACHE_LIMIT = 2000;
 
     private Gmail gmail;
+    private Credential credential;
+    private String accountEmail;
     private final Object gmailLock = new Object();
+
+    /** Whether the sign-in is saved on this computer. Off unless the user asks. */
+    private boolean rememberMe;
 
     /**
      * Messages already downloaded, by id. A Gmail message's content never
@@ -280,24 +283,123 @@ public class GmailService {
         return new FetchResult(messages, List.copyOf(pending));
     }
 
+    // ---- Signing in and out --------------------------------------------------
+
+    private static Path home() {
+        return Path.of(System.getProperty("user.home"));
+    }
+
+    /**
+     * Chooses whether the next sign-in is saved on this computer ("Keep me
+     * signed in"). Takes effect at the next sign-in.
+     */
+    public void setRememberMe(boolean remember) {
+        synchronized (gmailLock) {
+            this.rememberMe = remember;
+        }
+    }
+
+    /** True while signed in to Gmail. */
+    public boolean isSignedIn() {
+        synchronized (gmailLock) {
+            return gmail != null;
+        }
+    }
+
+    /** True if the current or next sign-in is saved on this computer. */
+    public boolean isRemembered() {
+        synchronized (gmailLock) {
+            return rememberMe;
+        }
+    }
+
+    /**
+     * True if the user chose "Keep me signed in" before, so the app can scan
+     * without asking. Also turns remembering on for this session.
+     */
+    public boolean hasSavedSignIn() {
+        boolean saved = SavedSignIn.exists(home());
+
+        if (saved) {
+            setRememberMe(true);
+        }
+
+        return saved;
+    }
+
+    /** Removes a session saved automatically by older versions. True if one was removed. */
+    public static boolean removeLegacySignIn() {
+        return SavedSignIn.removeLegacy(home());
+    }
+
+    /** The signed-in Gmail address, or null if unknown. */
+    public String accountEmail() {
+        synchronized (gmailLock) {
+            return accountEmail;
+        }
+    }
+
+    /**
+     * Signs out: asks Google to cancel the session, deletes any saved
+     * session from this computer, and forgets downloaded messages.
+     */
+    public void signOut() {
+        Credential toRevoke;
+
+        synchronized (gmailLock) {
+            toRevoke = credential;
+            gmail = null;
+            credential = null;
+            accountEmail = null;
+            rememberMe = false;
+        }
+
+        synchronized (cache) {
+            cache.clear();
+        }
+
+        SavedSignIn.forget(home());
+
+        if (toRevoke != null) {
+            String token = toRevoke.getRefreshToken() != null ? toRevoke.getRefreshToken() : toRevoke.getAccessToken();
+            SavedSignIn.revoke(token);
+        }
+    }
+
+    /**
+     * Called when the app closes. A session the user didn't ask to keep is
+     * cancelled with Google, so it can't be used after the app is gone.
+     */
+    public void endSessionIfNotRemembered() {
+        boolean remembered;
+
+        synchronized (gmailLock) {
+            remembered = rememberMe;
+        }
+
+        if (!remembered && isSignedIn()) {
+            signOut();
+        }
+    }
+
     private Gmail ensureGmail() throws Exception {
         synchronized (gmailLock) {
             if (gmail != null) {
                 return gmail;
             }
 
-            InputStream inputStream = getClass().getResourceAsStream("/credentials.json");
+            // The client secret lives outside the project, never on the classpath,
+            // so it can't end up in git or inside a jar or .app you share.
+            Path secretsFile = ClientSecretsLocator.locate(System.getenv(), home());
+            ClientSecretsLocator.restrictToOwner(secretsFile);
 
-            if (inputStream == null) {
-                throw new FileNotFoundException("credentials.json not found in resources");
+            GoogleClientSecrets clientSecrets;
+
+            try (Reader reader = Files.newBufferedReader(secretsFile, StandardCharsets.UTF_8)) {
+                clientSecrets = GoogleClientSecrets.load(JSON_FACTORY, reader);
             }
 
-            GoogleClientSecrets clientSecrets =
-                    GoogleClientSecrets.load(JSON_FACTORY, new InputStreamReader(inputStream));
-
             var httpTransport = GoogleNetHttpTransport.newTrustedTransport();
-
-            File tokenDirectory = TOKENS_DIR_PATH.toFile();
 
             GoogleAuthorizationCodeFlow flow = new GoogleAuthorizationCodeFlow.Builder(
                     httpTransport,
@@ -305,21 +407,58 @@ public class GmailService {
                     clientSecrets,
                     SCOPES
             )
-                    .setDataStoreFactory(new FileDataStoreFactory(tokenDirectory))
+                    .setDataStoreFactory(sessionStore(rememberMe))
                     .setAccessType("offline")
                     .build();
 
+            // The sign-in redirect is only accepted on this computer (localhost).
             LocalServerReceiver receiver =
-                    new LocalServerReceiver.Builder().setPort(8888).build();
+                    new LocalServerReceiver.Builder().setHost("localhost").setPort(8888).build();
 
-            var credential = new AuthorizationCodeInstalledApp(flow, receiver)
-                    .authorize("user");
+            credential = new ChooseAccountInstalledApp(flow, receiver).authorize("user");
 
             gmail = new Gmail.Builder(httpTransport, JSON_FACTORY, credential)
                     .setApplicationName(APPLICATION_NAME)
                     .build();
 
+            try {
+                accountEmail = gmail.users().getProfile("me").execute().getEmailAddress();
+            } catch (IOException e) {
+                accountEmail = null;
+            }
+
             return gmail;
+        }
+    }
+
+    /**
+     * Where the session is kept. Memory unless the user chose "Keep me signed
+     * in": then a folder in ~/.csusm-filter that only their account can read
+     * (the client library creates it owner-only).
+     */
+    static DataStoreFactory sessionStore(boolean remember) throws IOException {
+        if (!remember) {
+            return new MemoryDataStoreFactory();
+        }
+
+        Files.createDirectories(SavedSignIn.directory(home()));
+        return new FileDataStoreFactory(SavedSignIn.directory(home()).toFile());
+    }
+
+    /**
+     * Opens Google's sign-in page with the account chooser, so the user always
+     * sees and confirms which account they're signing in with, even if their
+     * browser is already signed in to Google.
+     */
+    private static final class ChooseAccountInstalledApp extends AuthorizationCodeInstalledApp {
+        ChooseAccountInstalledApp(GoogleAuthorizationCodeFlow flow, LocalServerReceiver receiver) {
+            super(flow, receiver);
+        }
+
+        @Override
+        protected void onAuthorization(AuthorizationCodeRequestUrl authorizationUrl) throws IOException {
+            authorizationUrl.set("prompt", "select_account");
+            super.onAuthorization(authorizationUrl);
         }
     }
 }

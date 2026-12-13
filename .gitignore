@@ -22,9 +22,15 @@ dist/
 # Maven wrapper files to ignore only if generated locally
 .mvn/wrapper/maven-wrapper.jar
 
-# Google OAuth credentials
-credentials.json
-src/main/resources/credentials.json
+# Secrets: never commit these. The app reads credentials from ~/.csusm-filter.
+credentials*.json
+client_secret*.json
+StoredCredential
+*.p12
+*.pem
+*.key
+*.keystore
+*.jks
 
 # Local app data
 .csusm-filter/
